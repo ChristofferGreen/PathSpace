@@ -10,7 +10,13 @@ cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DENABLE_ADDRESS_SANITIZE
 cmake --build build-release -j
 ./build-release/bench/PathSpaceBench --runs 10 --warmup 1 --scale 1.0
 ```
-- Scenarios: Wide tree, Deep chain, Nested chain, Nested fanout. `--max-inserts` defaults to 10,000 (pass `0` for unlimited, memory permitting); `--engine pathspace|snapshot|array` selects the backend.
+- Scenarios (each prints what it built: inserts, nested spaces, tree depth):
+  - Wide tree: one tree in the root space, 3 levels of 12 children, 2 values per leaf (3,456 inserts, no nested spaces).
+  - Deep chain: 5 nested spaces chained one inside the other, 2 branches per space, each a tree of up to 9 levels of 4 children. The insert cap decides the depth: with the default cap the trees reach 4-5 levels (about 9,500 inserts).
+  - Nested chain: 4 chained nested spaces, 2 branches per space, trees of 2 levels of 8 children (524 inserts).
+  - Nested fanout: 6 sibling nested spaces below the root, one tree of 2 levels of 6 children in each, 2 values per leaf (438 inserts).
+- `--max-inserts` defaults to 10,000 (pass `0` for unlimited, memory permitting); the budget is split over the trees still to be built so every nested space gets some. `--engine pathspace|snapshot|array` selects the backend.
+- Results recorded before 2026-12-07 ran different workloads under the same names (see "Scenario names match what runs" below) and are not comparable with later ones.
 - Run the baseline and the change back to back on an idle machine; repeat 3 times and compare best-of-3 means.
 - Treat differences under ~5% as noise. Single-run (`--runs 1`) numbers are directional only.
 - Release (ASan OFF) runs are markedly faster than sanitized runs (the older log entries show about 1.6x), so results from `build/` are not comparable to the tables below.
@@ -29,6 +35,7 @@ cmake --build build-release -j
 | 2026-11-13 | `std::pmr` children map and `SlidingBuffer` (default resource) | Kept (no measurable cost once nodes are small; see below) |
 | 2026-11-13 | Custom memory resources (pool, monotonic arena) vs default | No significant difference in the hierarchy benchmark; arena frees nothing before release |
 | 2026-12-07 | Glob waiters indexed in the wait trie, one blocking loop | Kept (notify with 1,000 unrelated glob waiters 68 us -> 0.16 us; concrete notify about 1.6x cheaper; hierarchy bench -4% instructions) |
+| 2026-12-07 | Bench scenarios run what their names say | New baseline (instructions 7.12G, cycles 2.30G, RSS 89 MB); not comparable with earlier rows |
 | 2026-01-31 | Snapshot array-backed trie (bench-only) | Not adopted: reads ~100x faster, but build 3-5x slower, so total is worse |
 
 Raw notes for each experiment follow. Entries marked "debug build" or "single run" predate the recipe above.
@@ -184,6 +191,21 @@ Raw notes for each experiment follow. Entries marked "debug build" or "single ru
 | blocking ping-pong, concrete / glob path | 12.7-13.3 / 17.0-17.4 us | 12.0-13.4 / 17.0-18.5 us |
 
 - The ping-pong round trip is dominated by thread wake-up and did not change. The glob speedup is the removed O(number of glob waiters) scan (each candidate also built log strings and ran `match_paths`).
+
+### 2026-12-07 — Scenario names match what runs
+- Problem: the size helper clamped every dimension to at least 1, so a scenario's zero nested depth became 1 and every scenario ran as a nested chain. "Wide tree" built one nested space with one branch; "Nested fanout" built one nested space with six branches instead of six sibling spaces. "Deep chain" filled its first one or two nested spaces with depth-6 trees before the 10,000-insert cap stopped it, so the chain was never deep.
+- Change: zero dimensions stay zero; the insert budget is split over the trees still to be built (a tree drops levels that do not fit), so the capped Deep chain populates all 5 nested spaces; every scenario prints what it built.
+- Setup: Apple Silicon, shared machine (load average 22-60), Release, `PathSpaceBench --runs 10 --warmup 1`; the previous bench (master `367d18c8`) and the new one alternated twice in one session. Counters from `/usr/bin/time -l`.
+
+| | previous bench | new bench |
+|---|---|---|
+| instructions retired | 6.92G / 6.93G | 7.13G / 7.12G |
+| cycles | 2.42G / 2.37G | 2.31G / 2.30G |
+| peak RSS | 94.3 MB / 94.5 MB | 89.2 MB / 89.5 MB |
+| inserts built (Wide, Deep, Nested chain, Nested fanout) | 3,457, 9,998, 520, 438 (all nested chains) | 3,456 (no nesting), 9,487 (5 nested spaces, depth 5), 524 (4), 438 (6 siblings) |
+| p50 total ms (noisy) | 7.7, 65.3, 1.3, 0.7 | 4.7, 59.1, 2.9, 2.9 (second run 4.7, 69.8, 1.2, 0.5) |
+
+- New baseline with `--resource counting` (allocations from the space's resource, last run): Wide tree 10,380 (0.30 MiB peak), Deep chain 44,231 (1.34 MiB), Nested chain 2,220 (0.07 MiB), Nested fanout 1,386 (0.04 MiB). Whole-process peak RSS stays near 90 MB because Node objects and POD lanes (4 KB per `int` leaf) still come from the global heap.
 
 ### 2026-11-13 — Node size, `std::pmr` containers and custom memory resources
 - Setup: Apple Silicon, shared and heavily loaded machine (wall-clock numbers swung 10x between identical runs, swap in use). Wall time is therefore not trusted; instructions retired, cycles and peak RSS come from `/usr/bin/time -l` and agree between repeats. Every comparison below ran back to back in one session; master and the new build were each measured twice.

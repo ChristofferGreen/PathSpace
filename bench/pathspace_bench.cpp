@@ -21,6 +21,15 @@ using namespace SP;
 
 namespace {
 
+// What a scenario builds is decided by which nested dimensions are non-zero:
+//  - nestedDepth > 0: a chain of nestedDepth nested spaces, each mounted in the previous one, with
+//    nestedBreadth branches (wide trees plus a marker value) in every space;
+//  - else nestedBreadth > 0: nestedBreadth sibling nested spaces mounted below the root, one wide
+//    tree in each;
+//  - else: one wide tree directly in the root space.
+// A wide tree has `depth` levels with `breadth` children per level and valuesPerLeaf values at
+// each leaf. Under --max-inserts the budget is split evenly over the trees still to be built and a
+// tree drops its deepest levels when they would not fit.
 struct Scenario {
     std::string name;
     std::size_t depth = 0;
@@ -30,6 +39,13 @@ struct Scenario {
     std::size_t valuesPerLeaf = 1;
 };
 
+// What a scenario actually built in one run (the insert cap can cut trees short).
+struct Shape {
+    std::size_t inserts      = 0;
+    std::size_t nestedSpaces = 0;
+    std::size_t treeDepth    = 0; // deepest wide-tree level reached below a mount or branch root
+};
+
 struct RunStats {
     double buildMs = 0.0;
     double readMs = 0.0;
@@ -37,6 +53,7 @@ struct RunStats {
     std::size_t readCount = 0;
     std::size_t allocations = 0;  // counting/monotonic resources only
     std::size_t peakBytes = 0;
+    Shape shape;
 };
 
 struct Options {
@@ -111,7 +128,12 @@ auto toMs(std::chrono::steady_clock::duration d) -> double {
     return Ms{d}.count();
 }
 
-auto clampSize(std::size_t value, double scale) -> std::size_t {
+// Scales a scenario dimension. Zero stays zero (the scenario does not use that dimension, e.g. a
+// wide tree has no nested spaces); a non-zero dimension never scales below one.
+auto scaleSize(std::size_t value, double scale) -> std::size_t {
+    if (value == 0) {
+        return 0;
+    }
     auto scaled = static_cast<std::size_t>(static_cast<double>(value) * scale);
     return scaled > 0 ? scaled : 1;
 }
@@ -147,10 +169,53 @@ struct InsertLimiter {
         return true;
     }
 
-    [[nodiscard]] auto maxExpansion() const noexcept -> std::size_t {
-        return enabled() ? maxInserts : std::numeric_limits<std::size_t>::max();
+    [[nodiscard]] auto remaining() const noexcept -> std::size_t {
+        return count >= maxInserts ? 0 : maxInserts - count;
+    }
+
+    // Insert budget for one of `parts` sub-trees still to be built, so a capped run spreads its
+    // inserts over every nested space and branch instead of filling the first one.
+    [[nodiscard]] auto share(std::size_t parts) const noexcept -> std::size_t {
+        if (!enabled()) {
+            return std::numeric_limits<std::size_t>::max();
+        }
+        return remaining() / std::max<std::size_t>(1, parts);
     }
 };
+
+// Leaf paths of a tree below `basePath` with `breadth` children per level, `depth` levels deep.
+// Levels stop being added once the leaves times `valuesPerLeaf` would exceed `budget`.
+auto wideTreeLeaves(std::string const& basePath,
+                    std::size_t depth,
+                    std::size_t breadth,
+                    std::size_t valuesPerLeaf,
+                    std::size_t budget,
+                    Shape& shape) -> std::vector<std::string> {
+    std::vector<std::string> current{basePath};
+    std::size_t level = 0;
+    for (; level < depth; ++level) {
+        auto nextSize = current.size() * breadth;
+        if (nextSize * std::max<std::size_t>(1, valuesPerLeaf) > budget) {
+            break;
+        }
+        std::vector<std::string> next;
+        next.reserve(nextSize);
+        for (auto const& prefix : current) {
+            for (std::size_t b = 0; b < breadth; ++b) {
+                std::string node = prefix;
+                node.push_back('/');
+                node.append("n");
+                node.append(std::to_string(level));
+                node.push_back('_');
+                node.append(std::to_string(b));
+                next.push_back(std::move(node));
+            }
+        }
+        current = std::move(next);
+    }
+    shape.treeDepth = std::max(shape.treeDepth, level);
+    return current;
+}
 
 void addLeafValues(PathSpace& space,
                    std::string const& basePath,
@@ -328,37 +393,23 @@ void addLeafValuesFlat(InsertFn&& insert,
     }
 }
 
+// Budget for the tree of one branch, leaving room for its marker and the next mount.
+auto branchBudget(InsertLimiter const& limiter, std::size_t branchesLeft) -> std::size_t {
+    auto share = limiter.share(branchesLeft);
+    return share > 2 ? share - 2 : 0;
+}
+
 template <typename InsertFn>
 void buildWideTreeFlat(InsertFn&& insert,
                        std::string const& basePath,
                        std::size_t depth,
                        std::size_t breadth,
                        std::size_t valuesPerLeaf,
+                       std::size_t budget,
                        ReadPaths& readPaths,
-                       InsertLimiter& limiter) {
-    std::vector<std::string> current{basePath};
-    for (std::size_t level = 0; level < depth; ++level) {
-        auto nextSize = current.size() * breadth;
-        if (nextSize > limiter.maxExpansion()) {
-            break;
-        }
-        std::vector<std::string> next;
-        next.reserve(current.size() * breadth);
-        for (auto const& prefix : current) {
-            for (std::size_t b = 0; b < breadth; ++b) {
-                std::string node = prefix;
-                node.push_back('/');
-                node.append("n");
-                node.append(std::to_string(level));
-                node.push_back('_');
-                node.append(std::to_string(b));
-                next.push_back(std::move(node));
-            }
-        }
-        current = std::move(next);
-    }
-
-    for (auto const& leaf : current) {
+                       InsertLimiter& limiter,
+                       Shape& shape) {
+    for (auto const& leaf : wideTreeLeaves(basePath, depth, breadth, valuesPerLeaf, budget, shape)) {
         addLeafValuesFlat(insert, leaf, valuesPerLeaf, readPaths, limiter);
         if (limiter.count >= limiter.maxInserts) {
             return;
@@ -374,16 +425,19 @@ void buildNestedChainFlat(InsertFn&& insert,
                           std::size_t breadth,
                           std::size_t valuesPerLeaf,
                           ReadPaths& readPaths,
-                          InsertLimiter& limiter) {
+                          InsertLimiter& limiter,
+                          Shape& shape) {
     std::string pathPrefix;
 
     for (std::size_t i = 0; i < nestedDepth; ++i) {
         std::string mount = "/chain_" + std::to_string(i);
         pathPrefix.append(mount);
+        ++shape.nestedSpaces;
 
         for (std::size_t b = 0; b < branchWidth; ++b) {
             std::string branchRoot = "/branch_" + std::to_string(i) + "_" + std::to_string(b);
-            buildWideTreeFlat(insert, pathPrefix + branchRoot, leafDepth, breadth, valuesPerLeaf, readPaths, limiter);
+            auto budget = branchBudget(limiter, (nestedDepth - i) * branchWidth - b);
+            buildWideTreeFlat(insert, pathPrefix + branchRoot, leafDepth, breadth, valuesPerLeaf, budget, readPaths, limiter, shape);
             if (limiter.count >= limiter.maxInserts) {
                 return;
             }
@@ -404,10 +458,12 @@ void buildNestedFanoutFlat(InsertFn&& insert,
                            std::size_t breadth,
                            std::size_t valuesPerLeaf,
                            ReadPaths& readPaths,
-                           InsertLimiter& limiter) {
+                           InsertLimiter& limiter,
+                           Shape& shape) {
     for (std::size_t i = 0; i < nestedBreadth; ++i) {
         std::string mount = "/space_" + std::to_string(i);
-        buildWideTreeFlat(insert, mount, depth, breadth, valuesPerLeaf, readPaths, limiter);
+        ++shape.nestedSpaces;
+        buildWideTreeFlat(insert, mount, depth, breadth, valuesPerLeaf, limiter.share(nestedBreadth - i), readPaths, limiter, shape);
         if (limiter.count >= limiter.maxInserts) {
             return;
         }
@@ -419,31 +475,11 @@ void buildWideTree(PathSpace& space,
                    std::size_t depth,
                    std::size_t breadth,
                    std::size_t valuesPerLeaf,
+                   std::size_t budget,
                    ReadPaths& readPaths,
-                   InsertLimiter& limiter) {
-    std::vector<std::string> current{basePath};
-    for (std::size_t level = 0; level < depth; ++level) {
-        auto nextSize = current.size() * breadth;
-        if (nextSize > limiter.maxExpansion()) {
-            break;
-        }
-        std::vector<std::string> next;
-        next.reserve(current.size() * breadth);
-        for (auto const& prefix : current) {
-            for (std::size_t b = 0; b < breadth; ++b) {
-                std::string node = prefix;
-                node.push_back('/');
-                node.append("n");
-                node.append(std::to_string(level));
-                node.push_back('_');
-                node.append(std::to_string(b));
-                next.push_back(std::move(node));
-            }
-        }
-        current = std::move(next);
-    }
-
-    for (auto const& leaf : current) {
+                   InsertLimiter& limiter,
+                   Shape& shape) {
+    for (auto const& leaf : wideTreeLeaves(basePath, depth, breadth, valuesPerLeaf, budget, shape)) {
         addLeafValues(space, leaf, valuesPerLeaf, readPaths, limiter);
         if (limiter.count >= limiter.maxInserts) {
             return;
@@ -458,7 +494,8 @@ void buildNestedChain(PathSpace& root,
                       std::size_t breadth,
                       std::size_t valuesPerLeaf,
                       ReadPaths& readPaths,
-                      InsertLimiter& limiter) {
+                      InsertLimiter& limiter,
+                      Shape& shape) {
     PathSpace* current = &root;
     std::string pathPrefix;
 
@@ -470,6 +507,7 @@ void buildNestedChain(PathSpace& root,
         PathSpace* childPtr = child.get();
         std::string mount = "/chain_" + std::to_string(i);
         current->insert(mount, std::move(child));
+        ++shape.nestedSpaces;
 
         pathPrefix.append(mount);
         current = childPtr;
@@ -477,7 +515,8 @@ void buildNestedChain(PathSpace& root,
         for (std::size_t b = 0; b < branchWidth; ++b) {
             std::string branchRoot = "/branch_" + std::to_string(i) + "_" + std::to_string(b);
             auto startIndex = readPaths.paths.size();
-            buildWideTree(*current, branchRoot, leafDepth, breadth, valuesPerLeaf, readPaths, limiter);
+            auto budget = branchBudget(limiter, (nestedDepth - i) * branchWidth - b);
+            buildWideTree(*current, branchRoot, leafDepth, breadth, valuesPerLeaf, budget, readPaths, limiter, shape);
             for (std::size_t idx = startIndex; idx < readPaths.paths.size(); ++idx) {
                 readPaths.paths[idx] = pathPrefix + readPaths.paths[idx];
             }
@@ -499,7 +538,8 @@ void buildNestedFanout(PathSpace& root,
                        std::size_t breadth,
                        std::size_t valuesPerLeaf,
                        ReadPaths& readPaths,
-                       InsertLimiter& limiter) {
+                       InsertLimiter& limiter,
+                       Shape& shape) {
     for (std::size_t i = 0; i < nestedBreadth; ++i) {
         if (!limiter.allow()) {
             return;
@@ -508,9 +548,10 @@ void buildNestedFanout(PathSpace& root,
         PathSpace* childPtr = child.get();
         std::string mount = "/space_" + std::to_string(i);
         root.insert(mount, std::move(child));
+        ++shape.nestedSpaces;
 
         auto startIndex = readPaths.paths.size();
-        buildWideTree(*childPtr, "", depth, breadth, valuesPerLeaf, readPaths, limiter);
+        buildWideTree(*childPtr, "", depth, breadth, valuesPerLeaf, limiter.share(nestedBreadth - i), readPaths, limiter, shape);
         for (std::size_t idx = startIndex; idx < readPaths.paths.size(); ++idx) {
             readPaths.paths[idx] = mount + readPaths.paths[idx];
         }
@@ -535,17 +576,18 @@ auto runScenario(Scenario const& scenario, Options const& options) -> std::vecto
     std::vector<RunStats> stats;
     stats.reserve(options.runs);
 
-    std::size_t depth = clampSize(scenario.depth, options.scale);
-    std::size_t breadth = clampSize(scenario.breadth, options.scale);
-    std::size_t nestedDepth = clampSize(scenario.nestedDepth, options.scale);
-    std::size_t nestedBreadth = clampSize(scenario.nestedBreadth, options.scale);
-    std::size_t valuesPerLeaf = clampSize(scenario.valuesPerLeaf, 1.0);
+    std::size_t depth = scaleSize(scenario.depth, options.scale);
+    std::size_t breadth = scaleSize(scenario.breadth, options.scale);
+    std::size_t nestedDepth = scaleSize(scenario.nestedDepth, options.scale);
+    std::size_t nestedBreadth = scaleSize(scenario.nestedBreadth, options.scale);
+    std::size_t valuesPerLeaf = scaleSize(scenario.valuesPerLeaf, 1.0);
 
     for (std::size_t run = 0; run < options.warmupRuns + options.runs; ++run) {
         ReadPaths readPaths;
         readPaths.maxCount = options.maxReads;
         readPaths.reserve(1024);
         InsertLimiter limiter;
+        Shape         shape;
         if (options.maxInserts == std::numeric_limits<std::size_t>::max()) {
             limiter.maxInserts = options.maxInserts;
         } else {
@@ -565,11 +607,11 @@ auto runScenario(Scenario const& scenario, Options const& options) -> std::vecto
             }
             PathSpace& space = *spaceStorage;
             if (nestedDepth > 0) {
-                buildNestedChain(space, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedChain(space, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else if (nestedBreadth > 0) {
-                buildNestedFanout(space, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedFanout(space, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else {
-                buildWideTree(space, "", depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildWideTree(space, "", depth, breadth, valuesPerLeaf, limiter.share(1), readPaths, limiter, shape);
             }
             auto buildEnd = now();
 
@@ -587,6 +629,8 @@ auto runScenario(Scenario const& scenario, Options const& options) -> std::vecto
                 sample.readMs = toMs(readEnd - readStart);
                 sample.totalMs = toMs(readEnd - buildStart);
                 sample.readCount = readCount;
+                shape.inserts = limiter.count;
+                sample.shape = shape;
                 stats.push_back(sample);
             }
             continue;
@@ -598,20 +642,20 @@ auto runScenario(Scenario const& scenario, Options const& options) -> std::vecto
                 trie.insert(path);
             };
             if (nestedDepth > 0) {
-                buildNestedChainFlat(insertValue, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedChainFlat(insertValue, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else if (nestedBreadth > 0) {
-                buildNestedFanoutFlat(insertValue, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedFanoutFlat(insertValue, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else {
-                buildWideTreeFlat(insertValue, "", depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildWideTreeFlat(insertValue, "", depth, breadth, valuesPerLeaf, limiter.share(1), readPaths, limiter, shape);
             }
         } else {
             PathSpace space;
             if (nestedDepth > 0) {
-                buildNestedChain(space, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedChain(space, nestedDepth, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else if (nestedBreadth > 0) {
-                buildNestedFanout(space, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildNestedFanout(space, nestedBreadth, depth, breadth, valuesPerLeaf, readPaths, limiter, shape);
             } else {
-                buildWideTree(space, "", depth, breadth, valuesPerLeaf, readPaths, limiter);
+                buildWideTree(space, "", depth, breadth, valuesPerLeaf, limiter.share(1), readPaths, limiter, shape);
             }
             if (!buildSnapshotArray(space, trie)) {
                 break;
@@ -635,6 +679,8 @@ auto runScenario(Scenario const& scenario, Options const& options) -> std::vecto
             sample.readMs = toMs(readEnd - readStart);
             sample.totalMs = toMs(readEnd - buildStart);
             sample.readCount = readCount;
+            shape.inserts = limiter.count;
+            sample.shape = shape;
             stats.push_back(sample);
         }
     }
@@ -664,6 +710,7 @@ void printStats(std::string_view label, std::vector<RunStats> const& stats) {
     read.reserve(stats.size());
     total.reserve(stats.size());
     std::size_t reads = 0;
+    Shape shape;
     std::size_t allocations = 0;
     std::size_t peakBytes = 0;
     for (auto const& s : stats) {
@@ -673,6 +720,7 @@ void printStats(std::string_view label, std::vector<RunStats> const& stats) {
         read.push_back(s.readMs);
         total.push_back(s.totalMs);
         reads = s.readCount;
+        shape = s.shape;
     }
 
     auto mean = [](std::vector<double> const& v) {
@@ -682,6 +730,8 @@ void printStats(std::string_view label, std::vector<RunStats> const& stats) {
 
     std::cout << "\nScenario: " << label << "\n";
     std::cout << "  runs: " << stats.size() << ", reads per run: " << reads << "\n";
+    std::cout << "  built: " << shape.inserts << " inserts, " << shape.nestedSpaces << " nested spaces, tree depth "
+              << shape.treeDepth << "\n";
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "  build ms: mean " << mean(build)
               << ", p50 " << percentile(build, 50)
