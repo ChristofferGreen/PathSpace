@@ -4,6 +4,7 @@
 #include "path/Iterator.hpp"
 #include "path/ConcretePath.hpp"
 #include "path/utils.hpp"
+#include "core/TestAccess.hpp"
 
 #include <memory>
 #include <mutex>
@@ -32,6 +33,8 @@ namespace SP {
  *   to encourage waiters to re-check.
  */
 class PathAlias final : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     PathAlias(std::shared_ptr<PathSpaceBase> upstream, std::string targetPrefix)
         : upstream(std::move(upstream)) {

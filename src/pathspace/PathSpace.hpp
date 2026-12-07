@@ -21,6 +21,7 @@
 #include <vector>
 #include <atomic>
 #include "task/IFutureAny.hpp"
+#include "core/TestAccess.hpp"
 
 namespace SP {
 namespace testing {
@@ -43,6 +44,8 @@ class TaskPool;
 class PathSpaceContext;
 struct PathSpaceTestHelper; // test-only access to private helpers
 class PathSpace : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     /**
      * @brief Constructs a PathSpace object.

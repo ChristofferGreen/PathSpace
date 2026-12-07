@@ -6,6 +6,7 @@
 #include "task/Executor.hpp"
 #include "task/Task.hpp"
 #include "task/IFutureAny.hpp"
+#include "core/TestAccess.hpp"
 
 #include <functional>
 #include <memory>
@@ -40,6 +41,8 @@ namespace SP {
  */
 template <typename T>
 class TaskT : public std::enable_shared_from_this<TaskT<T>> {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     using value_type = T;
 

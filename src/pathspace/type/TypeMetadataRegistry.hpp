@@ -7,6 +7,7 @@
 #include "pathspace/PathSpace.hpp"
 #include "type/InputMetadata.hpp"
 #include "type/InputMetadataT.hpp"
+#include "core/TestAccess.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -44,6 +45,8 @@ struct TypeMetadataView {
 };
 
 class TypeMetadataRegistry {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     static TypeMetadataRegistry& instance();
 

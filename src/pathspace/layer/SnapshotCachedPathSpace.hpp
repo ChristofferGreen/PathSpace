@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PathSpaceBase.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -17,6 +18,8 @@ namespace SP {
 // - Mutations that go through this layer mark paths dirty so reads fall back to the backing space.
 // - A background worker can rebuild the snapshot after a debounce interval.
 class SnapshotCachedPathSpace final : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     struct SnapshotOptions {
         bool enabled = false;

@@ -1,6 +1,4 @@
-#define private public
 #include "type/TypeMetadataRegistry.hpp"
-#undef private
 
 #include "third_party/doctest.h"
 
@@ -8,9 +6,29 @@
 
 using namespace SP;
 
+namespace {
+struct TypeMetadataRegistryPrivatesTag;
+using Access = SP::Testing::PrivateAccess<TypeMetadataRegistryPrivatesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<TypeMetadataRegistryPrivatesTag> {
+    static auto makeView(TypeMetadataRegistry::Entry const* entry) -> std::optional<TypeMetadataView> {
+        return TypeMetadataRegistry::make_view(entry);
+    }
+
+    static auto registerEntry(TypeMetadataRegistry& registry,
+                              std::type_index       typeIndex,
+                              std::string           name,
+                              InputMetadata const&  metadata,
+                              TypeOperations const& operations) -> bool {
+        return registry.registerEntry(typeIndex, std::move(name), metadata, operations);
+    }
+};
+
 TEST_SUITE("type.type_metadata.privates") {
 TEST_CASE("make_view returns nullopt for missing entry") {
-    CHECK_FALSE(TypeMetadataRegistry::make_view(nullptr).has_value());
+    CHECK_FALSE(Access::makeView(nullptr).has_value());
 }
 
 TEST_CASE("registerEntry rejects missing metadata or empty names") {
@@ -18,13 +36,13 @@ TEST_CASE("registerEntry rejects missing metadata or empty names") {
     InputMetadata        missingMeta{}; // typeInfo == nullptr
     TypeOperations       ops{};
 
-    CHECK_FALSE(registry.registerEntry(std::type_index(typeid(int)),
+    CHECK_FALSE(Access::registerEntry(registry, std::type_index(typeid(int)),
                                        "int",
                                        missingMeta,
                                        ops));
 
     InputMetadata validMeta{InputMetadataT<int>{}};
-    CHECK_FALSE(registry.registerEntry(std::type_index(typeid(int)),
+    CHECK_FALSE(Access::registerEntry(registry, std::type_index(typeid(int)),
                                        "",
                                        validMeta,
                                        ops));
@@ -35,18 +53,18 @@ TEST_CASE("registerEntry rejects duplicate names and types") {
     TypeOperations       ops{};
 
     InputMetadata intMeta{InputMetadataT<int>{}};
-    CHECK(registry.registerEntry(std::type_index(typeid(int)),
+    CHECK(Access::registerEntry(registry, std::type_index(typeid(int)),
                                  "int_type",
                                  intMeta,
                                  ops));
 
     InputMetadata doubleMeta{InputMetadataT<double>{}};
-    CHECK_FALSE(registry.registerEntry(std::type_index(typeid(double)),
+    CHECK_FALSE(Access::registerEntry(registry, std::type_index(typeid(double)),
                                        "int_type",
                                        doubleMeta,
                                        ops));
 
-    CHECK_FALSE(registry.registerEntry(std::type_index(typeid(int)),
+    CHECK_FALSE(Access::registerEntry(registry, std::type_index(typeid(int)),
                                        "int_type_alt",
                                        intMeta,
                                        ops));

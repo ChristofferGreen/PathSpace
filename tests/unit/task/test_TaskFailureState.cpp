@@ -1,7 +1,5 @@
-#define private public
 #include "task/Task.hpp"
 #include "task/TaskT.hpp"
-#undef private
 
 #include "PathSpace.hpp"
 #include "task/Future.hpp"
@@ -9,6 +7,7 @@
 #include "third_party/doctest.h"
 
 #include <any>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -19,21 +18,39 @@ using namespace SP;
 using namespace std::chrono_literals;
 
 namespace {
+struct TaskFailureStateTag;
+using Access = SP::Testing::PrivateAccess<TaskFailureStateTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<TaskFailureStateTag> {
+    static auto makeTask() -> std::shared_ptr<Task> {
+        return std::shared_ptr<Task>(new Task{});
+    }
+    static auto state(Task& task) -> TaskStateAtomic& { return task.state; }
+    static auto rawState(Task& task) -> std::atomic<TaskState>& { return task.state.state; }
+    static auto function(Task& task) -> auto& { return task.function; }
+    static auto resultCopyFn(Task& task) -> auto& { return task.resultCopyFn; }
+    static auto result(Task& task) -> std::any& { return task.result; }
+    static auto promise(TaskT<int>& task) -> PromiseT<int>& { return task.promise_; }
+};
+
+namespace {
 
 auto makeFailedTask() -> std::shared_ptr<Task> {
-    auto task          = std::make_shared<Task>();
-    task->function     = [](Task&, bool const) { throw std::runtime_error("boom"); };
-    task->resultCopyFn = [](std::any const& from, void* const to) { *static_cast<int*>(to) = std::any_cast<int>(from); };
+    auto task          = Access::makeTask();
+    Access::function(*task)     = [](Task&, bool const) { throw std::runtime_error("boom"); };
+    Access::resultCopyFn(*task) = [](std::any const& from, void* const to) { *static_cast<int*>(to) = std::any_cast<int>(from); };
     REQUIRE(task->tryStart());
     REQUIRE(task->transitionToRunning());
     // What a pool worker does with a task whose function throws.
     try {
-        task->function(*task, false);
+        Access::function(*task)(*task, false);
         task->markCompleted();
     } catch (...) {
         task->markFailed();
     }
-    REQUIRE(task->state.isFailed());
+    REQUIRE(Access::state(*task).isFailed());
     return task;
 }
 
@@ -65,7 +82,7 @@ TEST_CASE("Future::wait returns when the task failed") {
 
     bool const returned = returnsWithin(
         2s, [&] { fut.wait(); },
-        [&] { task->state.state.store(TaskState::Completed); });
+        [&] { Access::rawState(*task).store(TaskState::Completed); });
     CHECK(returned);
     CHECK_FALSE(fut.ready());
 }
@@ -79,8 +96,8 @@ TEST_CASE("Future::copy_result_to reports a failed task instead of waiting for a
     bool const returned = returnsWithin(
         2s, [&] { copied = fut.copy_result_to(&out); },
         [&] {
-            task->result = 0;
-            task->state.state.store(TaskState::Completed);
+            Access::result(*task) = 0;
+            Access::rawState(*task).store(TaskState::Completed);
         });
     CHECK(returned);
     if (returned) {
@@ -98,7 +115,7 @@ TEST_CASE("Future timed waits end as soon as the task failed") {
     bool       ready    = true;
     bool const returned = returnsWithin(
         2s, [&] { ready = fut.wait_for(std::chrono::hours(1)); },
-        [&] { task->state.state.store(TaskState::Completed); });
+        [&] { Access::rawState(*task).store(TaskState::Completed); });
     CHECK(returned);
     if (returned) {
         CHECK_FALSE(ready);
@@ -113,7 +130,7 @@ TEST_CASE("a throwing TaskT releases the waiters on its typed future") {
     REQUIRE(legacy->tryStart());
     REQUIRE(legacy->transitionToRunning());
     try {
-        legacy->function(*legacy, false);
+        Access::function(*legacy)(*legacy, false);
         legacy->markCompleted();
     } catch (...) {
         legacy->markFailed();
@@ -124,7 +141,7 @@ TEST_CASE("a throwing TaskT releases the waiters on its typed future") {
 
     bool const waitReturned = returnsWithin(
         2s, [&] { fut.wait(); },
-        [&] { task->promise_.set_value(0); });
+        [&] { Access::promise(*task).set_value(0); });
     CHECK(waitReturned);
     if (!waitReturned) {
         return;

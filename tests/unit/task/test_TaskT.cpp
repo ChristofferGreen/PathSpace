@@ -1,6 +1,4 @@
-#define private public
 #include "task/TaskT.hpp"
-#undef private
 #include "task/Task.hpp"
 #include "task/TaskPool.hpp"
 #include "third_party/doctest.h"
@@ -15,6 +13,9 @@ using namespace SP;
 using namespace std::chrono_literals;
 
 namespace {
+
+struct TaskTTag;
+using Access = SP::Testing::PrivateAccess<TaskTTag>;
 
 struct RecordingSink : NotificationSink {
     void notify(const std::string& notificationPath) override {
@@ -44,6 +45,15 @@ struct CountingExecutor final : Executor {
 };
 
 } // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<TaskTTag> {
+    static auto makeEmptyTaskT() -> std::shared_ptr<TaskT<int>> {
+        return std::shared_ptr<TaskT<int>>(new TaskT<int>());
+    }
+    static auto notifier(Task& task) -> std::weak_ptr<NotificationSink>& { return task.notifier; }
+    static auto notificationPath(Task& task) -> std::string& { return task.notificationPath; }
+};
 
 TEST_SUITE("task.task_t") {
 TEST_CASE("TaskT schedules work and fulfills future without notifier") {
@@ -133,8 +143,8 @@ TEST_CASE("TaskT Create without notifier executes and resolves future") {
     auto task = TaskT<int>::Create([] { return 11; }, ExecutionCategory::Immediate, &pool);
     REQUIRE(task);
     REQUIRE(task->legacy_task());
-    CHECK(task->legacy_task()->notificationPath.empty());
-    CHECK(task->legacy_task()->notifier.expired());
+    CHECK(Access::notificationPath(*task->legacy_task()).empty());
+    CHECK(Access::notifier(*task->legacy_task()).expired());
 
     auto err = task->schedule(&pool);
     CHECK_FALSE(err.has_value());
@@ -157,7 +167,7 @@ TEST_CASE("TaskT schedule returns error when executor is missing") {
 
 TEST_CASE("TaskT schedule fails when legacy task is missing") {
     TaskPool pool(1);
-    auto task = std::shared_ptr<TaskT<int>>(new TaskT<int>());
+    auto task = Access::makeEmptyTaskT();
     REQUIRE(task);
 
     auto err = task->schedule(&pool);

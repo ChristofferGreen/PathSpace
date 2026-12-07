@@ -1,7 +1,5 @@
-#define private public
 #include "core/NodeData.hpp"
 #include "task/Task.hpp"
-#undef private
 
 #include "core/NotificationSink.hpp"
 #include "task/TaskPool.hpp"
@@ -11,11 +9,41 @@
 #include "third_party/doctest.h"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <functional>
+#include <memory>
+#include <memory_resource>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace SP;
+
+namespace {
+struct NodeDataDeserializeEdgesTag;
+using Access = SP::Testing::PrivateAccess<NodeDataDeserializeEdgesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<NodeDataDeserializeEdgesTag> {
+    using NestedSlot = NodeData::NestedSlot;
+
+    static auto buffer(NodeData& node) -> SlidingBuffer& { return node.data; }
+    static auto types(NodeData& node) -> std::deque<ElementType>& { return node.types; }
+    static auto tasks(NodeData& node) -> std::deque<std::shared_ptr<Task>>& { return node.tasks; }
+    static auto futures(NodeData& node) -> std::deque<Future>& { return node.futures; }
+    static auto valueSizes(NodeData& node) -> std::deque<std::size_t>& { return node.valueSizes; }
+    static auto nestedSlots(NodeData& node) -> std::vector<std::shared_ptr<NestedSlot>>& { return node.nestedSlots; }
+    static auto popType(NodeData& node) -> void { node.popType(); }
+
+    static auto storage(SlidingBuffer& buffer) -> std::pmr::vector<std::uint8_t>& { return buffer.storage; }
+    static auto frontOffset(SlidingBuffer& buffer) -> std::size_t& { return buffer.frontOffset; }
+
+    static auto notificationPath(Task const& task) -> std::string const& { return task.notificationPath; }
+};
 
 namespace {
 auto makeImmediateTask() -> std::shared_ptr<Task> {
@@ -42,7 +70,7 @@ auto corruptingDeserializePop(void* obj, SlidingBuffer& buffer) -> std::optional
         }
     }
     if (gCorruptNode) {
-        gCorruptNode->valueSizes.clear();
+        Access::valueSizes(*gCorruptNode).clear();
     }
     return std::nullopt;
 }
@@ -66,7 +94,7 @@ TEST_CASE("deserialize reports missing value size metadata") {
     NodeData  node;
     REQUIRE_FALSE(node.serialize(input).has_value());
 
-    node.valueSizes.clear();
+    Access::valueSizes(node).clear();
 
     int out = 0;
     auto err = node.deserialize(&out, InputMetadataT<int>{});
@@ -81,7 +109,7 @@ TEST_CASE("deserialize reports missing value bytes when declared length is zero"
     NodeData  node;
     REQUIRE_FALSE(node.serialize(input).has_value());
 
-    node.valueSizes.front() = 0;
+    Access::valueSizes(node).front() = 0;
 
     int out = 0;
     auto err = node.deserialize(&out, InputMetadataT<int>{});
@@ -96,7 +124,7 @@ TEST_CASE("deserialize reports buffer shorter than declared length") {
     NodeData  node;
     REQUIRE_FALSE(node.serialize(input).has_value());
 
-    node.data.assignRaw({}, 0);
+    Access::buffer(node).assignRaw({}, 0);
 
     int out = 0;
     auto err = node.deserialize(&out, InputMetadataT<int>{});
@@ -237,7 +265,7 @@ TEST_CASE("deserializeIndexed reads second value without popping") {
     auto err = node.deserializeIndexed(1, InputMetadataT<int>{}, false, &out);
     REQUIRE_FALSE(err.has_value());
     CHECK(out == 2);
-    CHECK(node.valueSizes.size() == 2);
+    CHECK(Access::valueSizes(node).size() == 2);
 }
 
 TEST_CASE("deserializeIndexed pops a later type run") {
@@ -250,8 +278,8 @@ TEST_CASE("deserializeIndexed pops a later type run") {
     auto err = node.deserializeIndexed(1, InputMetadataT<float>{}, true, &out);
     REQUIRE_FALSE(err.has_value());
     CHECK(out == doctest::Approx(3.0f));
-    CHECK(node.types.size() == 1);
-    CHECK(node.valueSizes.size() == 1);
+    CHECK(Access::types(node).size() == 1);
+    CHECK(Access::valueSizes(node).size() == 1);
 }
 
 TEST_CASE("popFrontSerialized reports empty queues") {
@@ -266,7 +294,7 @@ TEST_CASE("popFrontSerialized reports empty queues") {
 TEST_CASE("popFrontSerialized reports missing value sizes") {
     NodeData node;
     NodeData dest;
-    node.types.push_back(ElementType{&typeid(int), 1, DataCategory::Fundamental});
+    Access::types(node).push_back(ElementType{&typeid(int), 1, DataCategory::Fundamental});
 
     auto err = node.popFrontSerialized(dest);
     REQUIRE(err.has_value());
@@ -276,8 +304,8 @@ TEST_CASE("popFrontSerialized reports missing value sizes") {
 TEST_CASE("popFrontSerialized reports payload larger than buffer") {
     NodeData node;
     NodeData dest;
-    node.types.push_back(ElementType{&typeid(int), 1, DataCategory::Fundamental});
-    node.valueSizes.push_back(4);
+    Access::types(node).push_back(ElementType{&typeid(int), 1, DataCategory::Fundamental});
+    Access::valueSizes(node).push_back(4);
 
     auto err = node.popFrontSerialized(dest);
     REQUIRE(err.has_value());
@@ -286,7 +314,7 @@ TEST_CASE("popFrontSerialized reports payload larger than buffer") {
 
 TEST_CASE("deserialize reports no task when execution type lacks tasks") {
     NodeData node;
-    node.types.push_back(ElementType{&typeid(int), 1, DataCategory::Execution});
+    Access::types(node).push_back(ElementType{&typeid(int), 1, DataCategory::Execution});
 
     int out = 0;
     auto err = node.deserialize(&out, InputMetadataT<int>{});
@@ -298,7 +326,7 @@ TEST_CASE("deserialize reports no task when execution type lacks tasks") {
 TEST_CASE("deserialize reports NotSupported for nested payloads") {
     NodeData node;
     node.appendNested(std::make_unique<PathSpace>());
-    node.types.push_back(ElementType{nullptr, 1, DataCategory::UniquePtr});
+    Access::types(node).push_back(ElementType{nullptr, 1, DataCategory::UniquePtr});
 
     int out = 0;
     auto err = node.deserializePop(&out, InputMetadataT<int>{});
@@ -308,10 +336,10 @@ TEST_CASE("deserialize reports NotSupported for nested payloads") {
 
 TEST_CASE("deserialize skips empty nested slots and reports no data") {
     NodeData node;
-    auto slot = std::make_shared<NodeData::NestedSlot>();
+    auto slot = std::make_shared<Access::NestedSlot>();
     slot->self = slot;
-    node.nestedSlots.push_back(std::move(slot));
-    node.types.push_back(ElementType{nullptr, 1, DataCategory::UniquePtr});
+    Access::nestedSlots(node).push_back(std::move(slot));
+    Access::types(node).push_back(ElementType{nullptr, 1, DataCategory::UniquePtr});
 
     int out = 0;
     auto err = node.deserializePop(&out, InputMetadataT<int>{});
@@ -321,7 +349,7 @@ TEST_CASE("deserialize skips empty nested slots and reports no data") {
 
 TEST_CASE("peekFuture helpers report empty execution queues") {
     NodeData node;
-    node.types.push_back(ElementType{&typeid(int), 1, DataCategory::Execution});
+    Access::types(node).push_back(ElementType{&typeid(int), 1, DataCategory::Execution});
 
     CHECK_FALSE(node.peekFuture().has_value());
     CHECK_FALSE(node.peekAnyFuture().has_value());
@@ -331,15 +359,15 @@ TEST_CASE("nestedAt reports missing slots and null entries") {
     NodeData node;
     CHECK(node.nestedAt(0) == nullptr);
 
-    auto slot = std::make_shared<NodeData::NestedSlot>();
+    auto slot = std::make_shared<Access::NestedSlot>();
     slot->self = slot;
-    node.nestedSlots.push_back(std::move(slot));
+    Access::nestedSlots(node).push_back(std::move(slot));
     CHECK(node.nestedAt(0) == nullptr);
 }
 
 TEST_CASE("nestedAt reports null slots") {
     NodeData node;
-    node.nestedSlots.push_back({});
+    Access::nestedSlots(node).push_back({});
     CHECK(node.nestedAt(0) == nullptr);
 }
 
@@ -348,16 +376,16 @@ TEST_CASE("takeNestedAt returns empty for missing slots") {
     auto missing = node.takeNestedAt(0);
     CHECK_FALSE(missing);
 
-    auto slot = std::make_shared<NodeData::NestedSlot>();
+    auto slot = std::make_shared<Access::NestedSlot>();
     slot->self = slot;
-    node.nestedSlots.push_back(std::move(slot));
+    Access::nestedSlots(node).push_back(std::move(slot));
     auto outOfRange = node.takeNestedAt(1);
     CHECK_FALSE(outOfRange);
 }
 
 TEST_CASE("emplaceNestedAt allocates empty slots and rejects occupied slots") {
     NodeData node;
-    node.nestedSlots.resize(1);
+    Access::nestedSlots(node).resize(1);
 
     std::unique_ptr<PathSpaceBase> first = std::make_unique<PathSpace>();
     auto err = node.emplaceNestedAt(0, first);
@@ -377,9 +405,9 @@ TEST_CASE("retargetTasks rewrites notification prefixes") {
                                  "events/update",
                                  [] { return 1; },
                                  ExecutionCategory::Immediate);
-        node.tasks.push_back(task);
+        Access::tasks(node).push_back(task);
         node.retargetTasks({}, nullptr, "/old", "/root");
-        CHECK(task->notificationPath == "/root/events/update");
+        CHECK(Access::notificationPath(*task) == "/root/events/update");
     }
 
     {
@@ -388,9 +416,9 @@ TEST_CASE("retargetTasks rewrites notification prefixes") {
                                  "",
                                  [] { return 1; },
                                  ExecutionCategory::Immediate);
-        node.tasks.push_back(task);
+        Access::tasks(node).push_back(task);
         node.retargetTasks({}, nullptr, "", "/root/");
-        CHECK(task->notificationPath == "/root/");
+        CHECK(Access::notificationPath(*task) == "/root/");
     }
 
     {
@@ -399,16 +427,16 @@ TEST_CASE("retargetTasks rewrites notification prefixes") {
                                  "/old/events",
                                  [] { return 1; },
                                  ExecutionCategory::Immediate);
-        node.tasks.push_back(task);
+        Access::tasks(node).push_back(task);
         node.retargetTasks({}, nullptr, "/old/", "/root");
-        CHECK(task->notificationPath == "/root/events");
+        CHECK(Access::notificationPath(*task) == "/root/events");
     }
 
     {
         NodeData node;
-        node.tasks.push_back({});
+        Access::tasks(node).push_back({});
         node.retargetTasks({}, nullptr, "/old", "/root");
-        CHECK(node.tasks.front() == nullptr);
+        CHECK(Access::tasks(node).front() == nullptr);
     }
 }
 
@@ -419,13 +447,13 @@ TEST_CASE("fromSerializedValue and frontSerializedValueBytes cover empty and inv
 
     auto nodeResult = NodeData::fromSerializedValue(meta, std::span<const std::byte>(bytes.data(), bytes.size()));
     REQUIRE(nodeResult.has_value());
-    CHECK(nodeResult->valueSizes.size() == 1);
+    CHECK(Access::valueSizes(*nodeResult).size() == 1);
 
     auto front = nodeResult->frontSerializedValueBytes();
     REQUIRE(front.has_value());
     CHECK(front->size() == bytes.size());
 
-    nodeResult->valueSizes.front() = bytes.size() + 1;
+    Access::valueSizes(*nodeResult).front() = bytes.size() + 1;
     CHECK_FALSE(nodeResult->frontSerializedValueBytes().has_value());
 }
 
@@ -476,27 +504,27 @@ TEST_CASE("deserializeSnapshot rejects missing raw buffer metadata") {
 
 TEST_CASE("popType ignores empty type queues") {
     NodeData node;
-    CHECK(node.types.empty());
-    node.popType();
-    CHECK(node.types.empty());
+    CHECK(Access::types(node).empty());
+    Access::popType(node);
+    CHECK(Access::types(node).empty());
 }
 
 TEST_CASE("popType removes nested slots for unique pointer types") {
     NodeData node;
     node.appendNested(std::make_unique<PathSpace>());
-    node.types.push_back(ElementType{&typeid(PathSpace), 1, DataCategory::UniquePtr});
+    Access::types(node).push_back(ElementType{&typeid(PathSpace), 1, DataCategory::UniquePtr});
 
-    REQUIRE(node.nestedSlots.size() == 1);
-    node.popType();
-    CHECK(node.nestedSlots.empty());
-    CHECK(node.types.empty());
+    REQUIRE(Access::nestedSlots(node).size() == 1);
+    Access::popType(node);
+    CHECK(Access::nestedSlots(node).empty());
+    CHECK(Access::types(node).empty());
 }
 
 TEST_CASE("append rejects invalid serialized buffer offsets") {
     NodeData target;
     NodeData source;
-    source.data.storage.clear();
-    source.data.frontOffset = 1;
+    Access::storage(Access::buffer(source)).clear();
+    Access::frontOffset(Access::buffer(source)) = 1;
 
     auto err = target.append(source);
     REQUIRE(err.has_value());
@@ -512,9 +540,9 @@ TEST_CASE("append merges matching type runs and value sizes") {
 
     auto err = left.append(right);
     REQUIRE_FALSE(err.has_value());
-    REQUIRE(left.types.size() == 1);
-    CHECK(left.types.front().elements == 2);
-    CHECK(left.valueSizes.size() == 2);
+    REQUIRE(Access::types(left).size() == 1);
+    CHECK(Access::types(left).front().elements == 2);
+    CHECK(Access::valueSizes(left).size() == 2);
 }
 
 TEST_CASE("append pushes new type runs when categories differ") {
@@ -527,9 +555,9 @@ TEST_CASE("append pushes new type runs when categories differ") {
 
     auto err = left.append(right);
     REQUIRE_FALSE(err.has_value());
-    REQUIRE(left.types.size() == 2);
-    CHECK(left.types.front().typeInfo == &typeid(int));
-    CHECK(left.types.back().typeInfo == &typeid(float));
+    REQUIRE(Access::types(left).size() == 2);
+    CHECK(Access::types(left).front().typeInfo == &typeid(int));
+    CHECK(Access::types(left).back().typeInfo == &typeid(float));
 }
 
 TEST_CASE("deserializePop removes completed tasks when futures are cleared") {
@@ -549,14 +577,14 @@ TEST_CASE("deserializePop removes completed tasks when futures are cleared") {
         std::this_thread::yield();
     }
 
-    node.futures.clear();
+    Access::futures(node).clear();
 
     int out = 0;
     auto popErr = node.deserializePop(&out, meta);
     REQUIRE_FALSE(popErr.has_value());
     CHECK(out == 7);
-    CHECK(node.tasks.empty());
-    CHECK(node.types.empty());
+    CHECK(Access::tasks(node).empty());
+    CHECK(Access::types(node).empty());
 }
 
 TEST_CASE("deserializePop removes futures when task completed and future not ready") {
@@ -577,16 +605,16 @@ TEST_CASE("deserializePop removes futures when task completed and future not rea
     }
 
     auto other = makeImmediateTask();
-    node.futures.clear();
-    node.futures.push_back(Future::FromShared(other));
+    Access::futures(node).clear();
+    Access::futures(node).push_back(Future::FromShared(other));
 
     int out = 0;
     auto popErr = node.deserializePop(&out, meta);
     REQUIRE_FALSE(popErr.has_value());
     CHECK(out == 7);
-    CHECK(node.futures.empty());
-    CHECK(node.tasks.empty());
-    CHECK(node.types.empty());
+    CHECK(Access::futures(node).empty());
+    CHECK(Access::tasks(node).empty());
+    CHECK(Access::types(node).empty());
 }
 
 } // TEST_SUITE

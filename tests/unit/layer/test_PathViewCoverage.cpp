@@ -4,12 +4,11 @@
 #include "path/GlobPathIterator.hpp"
 #include "path/ConcreteName.hpp"
 #include "path/GlobName.hpp"
-#define protected public
 #include "layer/PathView.hpp"
 #include "PathSpace.hpp"
-#undef protected
 #include "type/TypeMetadataRegistry.hpp"
 #include "core/PathSpaceContext.hpp"
+#include "core/TestAccess.hpp"
 
 #include "third_party/doctest.h"
 #include <expected>
@@ -22,6 +21,16 @@
 #include <chrono>
 
 using namespace SP;
+
+namespace {
+struct PathViewCoveragePrivatesTag;
+using Access = SP::Testing::PrivateAccess<PathViewCoveragePrivatesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathViewCoveragePrivatesTag> {
+    static auto rootNode(PathSpaceBase& space) -> Node* { return space.getRootNode(); }
+};
 
 TEST_SUITE("layer.path_view.coverage") {
 TEST_CASE("ConcreteName and GlobName basics") {
@@ -223,7 +232,7 @@ TEST_CASE("PathView handles missing backing space") {
     CHECK_FALSE(visitResult.has_value());
     CHECK(visitResult.error().code == Error::Code::InvalidPermissions);
 
-    CHECK(view.getRootNode() == nullptr);
+    CHECK(Access::rootNode(view) == nullptr);
 
     // Should be safe no-ops when space is absent.
     view.notify("/any");
@@ -372,7 +381,7 @@ TEST_CASE("PathView shutdown forwards when backing is present") {
     view.shutdown();
     CHECK(backing->shutdowns == 1);
 
-    CHECK(view.getRootNode() == backing->getRootNode());
+    CHECK(Access::rootNode(view) == Access::rootNode(*backing));
 }
 
 TEST_CASE("GlobPath supermatch and length mismatches") {

@@ -1,5 +1,7 @@
 #include "SnapshotCachedPathSpaceTestSupport.hpp"
 
+using SnapshotAccess = SnapshotCacheTestSupport::Access;
+
 namespace {
 
 struct TrackingSpace final : PathSpace {
@@ -44,7 +46,7 @@ TEST_CASE("Snapshot cache start worker is no-op before configuration") {
     auto backing = std::make_shared<PathSpace>();
     SnapshotCachedPathSpace cached{backing};
 
-    cached.startSnapshotWorker();
+    SnapshotAccess::startSnapshotWorker(cached);
     CHECK_FALSE(cached.snapshotEnabled());
 }
 
@@ -53,10 +55,10 @@ TEST_CASE("Snapshot cache adoptContextAndPrefix forwards to backing") {
     SnapshotCachedPathSpace cached{backing};
 
     auto ctx = std::make_shared<PathSpaceContext>();
-    cached.adoptContextAndPrefix(ctx, "/mount");
+    SnapshotAccess::adoptContextAndPrefix(cached, ctx, "/mount");
 
-    CHECK(cached.getContext() == ctx);
-    CHECK(backing->getContext() == ctx);
+    CHECK(SnapshotAccess::context(cached) == ctx);
+    CHECK(SnapshotAccess::context(*backing) == ctx);
 }
 
 TEST_CASE("Snapshot cache shutdown and notify forward to backing") {

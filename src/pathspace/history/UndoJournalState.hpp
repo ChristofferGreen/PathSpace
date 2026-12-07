@@ -1,6 +1,7 @@
 #pragma once
 
 #include "history/UndoJournalEntry.hpp"
+#include "core/TestAccess.hpp"
 
 #include <deque>
 #include <functional>
@@ -10,6 +11,8 @@
 namespace SP::History::UndoJournal {
 
 class JournalState {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     struct RetentionPolicy {
         std::size_t maxEntries = 0; // 0 == unlimited

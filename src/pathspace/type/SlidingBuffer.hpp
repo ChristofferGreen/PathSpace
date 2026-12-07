@@ -1,4 +1,6 @@
 #pragma once
+#include "core/TestAccess.hpp"
+
 #include <cstdint>
 #include <memory_resource>
 #include <span>
@@ -7,6 +9,8 @@
 namespace SP {
 
 struct SlidingBuffer {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     // Don't trigger compaction if data size is below 64 bytes (typical CPU cache line size).
     // This avoids the overhead of memmove for small buffers where:
     // 1. The memory savings would be minimal

@@ -3,6 +3,7 @@
 #include "core/Error.hpp"
 #include "type/InputMetadata.hpp"
 #include "type/InputMetadataT.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <algorithm>
@@ -103,6 +104,8 @@ struct PodPayloadBase {
 //  - Debug builds (NDEBUG undefined) assert on the single-lane violations they can observe.
 template <typename T>
 class PodPayload final : public PodPayloadBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     PodPayload()
         : buffer_(std::make_shared<Buffer>(InitialCapacity)) {}

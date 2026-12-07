@@ -1,5 +1,7 @@
 #include "SnapshotCachedPathSpaceTestSupport.hpp"
 
+using SnapshotAccess = SnapshotCacheTestSupport::Access;
+
 namespace {
 
 struct BlockingVisitSpace final : PathSpace {
@@ -58,7 +60,7 @@ TEST_CASE("Snapshot cache rebuild returns when disabled while waiting") {
     });
     // The 1h debounce keeps the background worker from rebuilding before it is stopped;
     // explicit rebuildSnapshotNow() calls ignore the debounce.
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->arm();
 
     std::thread first([&]() { cached.rebuildSnapshotNow(); });
@@ -96,7 +98,7 @@ TEST_CASE("Snapshot cache rebuild waits for in-progress rebuild") {
     });
     // The 1h debounce keeps the background worker from rebuilding before it is stopped;
     // explicit rebuildSnapshotNow() calls ignore the debounce.
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->arm();
 
     std::thread first([&]() { cached.rebuildSnapshotNow(); });
@@ -133,7 +135,7 @@ TEST_CASE("Snapshot cache rebuild aborts if disabled mid-visit") {
     });
     // The 1h debounce keeps the background worker from rebuilding before it is stopped;
     // explicit rebuildSnapshotNow() calls ignore the debounce.
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->arm();
 
     std::thread rebuild([&]() { cached.rebuildSnapshotNow(); });
@@ -163,7 +165,7 @@ TEST_CASE("Snapshot cache stays dirty when mutation happens mid-rebuild") {
     });
     // The 1h debounce keeps the background worker from rebuilding before it is stopped;
     // explicit rebuildSnapshotNow() calls ignore the debounce.
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->arm();
 
     std::thread rebuild([&]() { cached.rebuildSnapshotNow(); });
@@ -191,15 +193,15 @@ TEST_CASE("Snapshot cache trySnapshotRead returns false when disabled mid-rebuil
         .maxDirtyRoots = 8,
         .allowSynchronousRebuild = true,
     });
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->arm();
-    cached.markSnapshotDirty("/value");
+    SnapshotAccess::markSnapshotDirty(cached, "/value");
 
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
     std::atomic<bool> result{false};
     std::thread reader([&]() {
-        result.store(cached.trySnapshotRead(Iterator{"/value"}, meta, Out{}, &outValue),
+        result.store(SnapshotAccess::trySnapshotRead(cached, Iterator{"/value"}, meta, Out{}, &outValue),
                      std::memory_order_release);
     });
 
@@ -227,11 +229,11 @@ TEST_CASE("Snapshot cache synchronous rebuild happens on read when enabled") {
         .maxDirtyRoots = 8,
         .allowSynchronousRebuild = true,
     });
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
-    CHECK(cached.trySnapshotRead(Iterator{"/value"}, meta, Out{}, &outValue));
+    CHECK(SnapshotAccess::trySnapshotRead(cached, Iterator{"/value"}, meta, Out{}, &outValue));
     CHECK(outValue == 5);
 
     auto metrics = cached.snapshotMetrics();

@@ -8,6 +8,7 @@
 #include "task/IFutureAny.hpp"
 
 #include "parallel_hashmap/phmap.h"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <memory>
@@ -20,6 +21,8 @@
 namespace SP {
 
 class PathSpaceTrellis final : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     explicit PathSpaceTrellis(std::shared_ptr<PathSpaceBase> backing);
 

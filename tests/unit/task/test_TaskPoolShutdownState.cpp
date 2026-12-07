@@ -1,6 +1,4 @@
-#define private public
 #include "task/TaskPool.hpp"
-#undef private
 #include "task/Task.hpp"
 #include "third_party/doctest.h"
 
@@ -12,6 +10,17 @@
 
 using namespace SP;
 using namespace std::chrono_literals;
+
+namespace {
+struct TaskPoolShutdownStateTag;
+using Access = SP::Testing::PrivateAccess<TaskPoolShutdownStateTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<TaskPoolShutdownStateTag> {
+    static auto shuttingDown(TaskPool& pool) -> auto& { return pool.shuttingDown; }
+    static auto workers(TaskPool& pool) -> auto& { return pool.workers; }
+};
 
 TEST_SUITE("task.pool.shutdown.statemachine") {
 
@@ -49,10 +58,10 @@ TEST_CASE("two concurrent shutdown calls both return after the workers were join
     std::thread firstCaller(runShutdown, first);
     // The first caller has announced the shutdown and is (about to be) joining the busy worker.
     auto const announceDeadline = std::chrono::steady_clock::now() + 5s;
-    while (!pool.shuttingDown.load() && std::chrono::steady_clock::now() < announceDeadline) {
+    while (!Access::shuttingDown(pool).load() && std::chrono::steady_clock::now() < announceDeadline) {
         std::this_thread::yield();
     }
-    REQUIRE(pool.shuttingDown.load());
+    REQUIRE(Access::shuttingDown(pool).load());
     std::thread secondCaller(runShutdown, second);
     // Let the second caller reach the pool; if it has not, the test passes without covering the overlap.
     std::this_thread::sleep_for(50ms);
@@ -69,7 +78,7 @@ TEST_CASE("two concurrent shutdown calls both return after the workers were join
     CHECK_FALSE(first->threw.load());
     CHECK_FALSE(second->threw.load());
     if (firstReturned && secondReturned) {
-        CHECK(pool.workers.empty());
+        CHECK(Access::workers(pool).empty());
         CHECK(pool.size() == 0);
     }
 }

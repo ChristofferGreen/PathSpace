@@ -1,5 +1,7 @@
 #include "SnapshotCachedPathSpaceTestSupport.hpp"
 
+using SnapshotAccess = SnapshotCacheTestSupport::Access;
+
 #include <future>
 
 namespace {
@@ -104,7 +106,7 @@ TEST_CASE("synchronous rebuilds on read back off after a failure") {
         .maxDirtyRoots = 8,
         .allowSynchronousRebuild = true,
     });
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     auto const before = backing->attemptCount();
 
     for (int i = 0; i < 200; ++i) {
@@ -125,7 +127,7 @@ TEST_CASE("reconfiguring during a rebuild does not let a second rebuild run conc
         .maxDirtyRoots = 8,
     };
     cached.setSnapshotOptions(options);
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
     backing->armed.store(true, std::memory_order_release);
 
     std::thread first([&] { cached.rebuildSnapshotNow(); });
@@ -134,7 +136,7 @@ TEST_CASE("reconfiguring during a rebuild does not let a second rebuild run conc
     // Same settings again while the first rebuild is inside its visit. This used to reset the
     // "rebuild in progress" flag, so the next rebuild no longer waited for the running one.
     cached.setSnapshotOptions(options);
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     std::thread second([&] { cached.rebuildSnapshotNow(); });
     bool const secondEnteredEarly = backing->waitForEntered(2, 60ms);
@@ -166,7 +168,7 @@ TEST_CASE("enabling the cache while its worker is being stopped does not strand 
     std::promise<void> stopped;
     auto               stopDone = stopped.get_future();
     std::thread        stopper([&] {
-        cached.stopSnapshotWorker();
+        SnapshotAccess::stopSnapshotWorker(cached);
         stopped.set_value();
     });
     // Give the stopper time to request the stop and start joining. If it has not got that far
@@ -187,7 +189,7 @@ TEST_CASE("enabling the cache while its worker is being stopped does not strand 
     // The stop request must survive the reconfiguration: the old worker exits and is joined.
     bool const stopReturned = stopDone.wait_for(3s) == std::future_status::ready;
     if (!stopReturned) {
-        cached.stopSnapshotWorker(); // unstick the worker so the threads can be joined
+        SnapshotAccess::stopSnapshotWorker(cached); // unstick the worker so the threads can be joined
     }
     bool const configureReturned = configureDone.wait_for(3s) == std::future_status::ready;
     stopper.join();

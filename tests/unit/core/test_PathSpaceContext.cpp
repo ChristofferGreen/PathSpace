@@ -1,6 +1,4 @@
-#define private public
 #include "core/PathSpaceContext.hpp"
-#undef private
 #include "task/TaskPool.hpp"
 
 #include "third_party/doctest.h"

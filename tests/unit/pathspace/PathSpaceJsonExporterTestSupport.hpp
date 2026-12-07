@@ -1,12 +1,12 @@
 #pragma once
 
-#define private public
 #include "core/NodeData.hpp"
-#undef private
 #include "core/Node.hpp"
 #include "third_party/doctest.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstddef>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <pathspace/PathSpaceBase.hpp>
@@ -23,6 +23,22 @@ using namespace SP;
 struct CustomType {
     int value;
 };
+
+// Shared by every PathSpaceJsonExporter test TU, so the tag lives in a named namespace and the
+// specialization below is identical everywhere this header is included.
+namespace PathSpaceJsonExporterTestSupport {
+struct PrivateAccessTag;
+} // namespace PathSpaceJsonExporterTestSupport
+
+template <>
+struct SP::Testing::PrivateAccess<PathSpaceJsonExporterTestSupport::PrivateAccessTag> {
+    static auto buffer(NodeData& data) -> SlidingBuffer& { return data.data; }
+    static auto frontOffset(SlidingBuffer& buffer) -> std::size_t& { return buffer.frontOffset; }
+    static auto types(NodeData& data) -> std::deque<ElementType>& { return data.types; }
+    static auto valueSizes(NodeData& data) -> std::deque<std::size_t>& { return data.valueSizes; }
+};
+
+using Access = SP::Testing::PrivateAccess<PathSpaceJsonExporterTestSupport::PrivateAccessTag>;
 
 namespace {
 

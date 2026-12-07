@@ -1,12 +1,9 @@
-#define private public
-#define protected public
 #include "layer/PathSpaceTrellis.hpp"
-#undef protected
-#undef private
 #include "PathSpace.hpp"
 #include "path/Iterator.hpp"
 #include "core/In.hpp"
 #include "core/PathSpaceContext.hpp"
+#include "core/TestAccess.hpp"
 #include "type/InputMetadata.hpp"
 #include "type/InputMetadataT.hpp"
 #include "type/InputData.hpp"
@@ -19,6 +16,18 @@
 #include <vector>
 
 using namespace SP;
+
+namespace {
+struct PathSpaceTrellisCorePrivatesTag;
+using Access = SP::Testing::PrivateAccess<PathSpaceTrellisCorePrivatesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathSpaceTrellisCorePrivatesTag> {
+    static auto rootNode(PathSpaceBase& space) -> Node* { return space.getRootNode(); }
+    static auto isSystemPath(Iterator const& path) -> bool { return PathSpaceTrellis::isSystemPath(path); }
+    static auto isSystemPath(std::string_view path) -> bool { return PathSpaceTrellis::isSystemPath(path); }
+};
 
 TEST_SUITE("layer.trellis.core") {
 TEST_CASE("PathSpaceTrellis handles missing backing") {
@@ -780,13 +789,13 @@ TEST_CASE("PathSpaceTrellis listChildrenCanonical handles missing backing and sy
 
 TEST_CASE("PathSpaceTrellis isSystemPath detects system segment") {
     Iterator sys{"/_system/enable"};
-    CHECK(PathSpaceTrellis::isSystemPath(sys));
+    CHECK(Access::isSystemPath(sys));
 
     Iterator nonSystem{"/data"};
-    CHECK_FALSE(PathSpaceTrellis::isSystemPath(nonSystem));
+    CHECK_FALSE(Access::isSystemPath(nonSystem));
 
     Iterator root{"/"};
-    CHECK_FALSE(PathSpaceTrellis::isSystemPath(root));
+    CHECK_FALSE(Access::isSystemPath(root));
 }
 
 TEST_CASE("PathSpaceTrellis getRootNode forwards when backing is set") {
@@ -794,10 +803,10 @@ TEST_CASE("PathSpaceTrellis getRootNode forwards when backing is set") {
     PathSpaceTrellis trellis{backing};
 
     backing->insert("/root/node", 1);
-    CHECK(trellis.getRootNode() != nullptr);
+    CHECK(Access::rootNode(trellis) != nullptr);
 
     PathSpaceTrellis missing{nullptr};
-    CHECK(missing.getRootNode() == nullptr);
+    CHECK(Access::rootNode(missing) == nullptr);
 }
 
 TEST_CASE("PathSpaceTrellis visit preserves paths with empty mount prefix") {
@@ -838,12 +847,12 @@ TEST_CASE("PathSpaceTrellis visit remaps mount root to slash") {
 }
 
 TEST_CASE("PathSpaceTrellis system checks match whole components") {
-    CHECK(PathSpaceTrellis::isSystemPath(std::string_view{"/_system"}));
-    CHECK(PathSpaceTrellis::isSystemPath(std::string_view{"/_system/enable"}));
-    CHECK(PathSpaceTrellis::isSystemPath(std::string_view{"_system/enable"}));
-    CHECK_FALSE(PathSpaceTrellis::isSystemPath(std::string_view{"/_systemx"}));
-    CHECK_FALSE(PathSpaceTrellis::isSystemPath(std::string_view{"_systemd/x"}));
-    CHECK_FALSE(PathSpaceTrellis::isSystemPath(std::string_view{"/"}));
+    CHECK(Access::isSystemPath(std::string_view{"/_system"}));
+    CHECK(Access::isSystemPath(std::string_view{"/_system/enable"}));
+    CHECK(Access::isSystemPath(std::string_view{"_system/enable"}));
+    CHECK_FALSE(Access::isSystemPath(std::string_view{"/_systemx"}));
+    CHECK_FALSE(Access::isSystemPath(std::string_view{"_systemd/x"}));
+    CHECK_FALSE(Access::isSystemPath(std::string_view{"/"}));
 
     // A sibling whose name only starts with "_system" is ordinary data: notify must reach it.
     auto backing = std::make_shared<RecordingPathSpaceCore>();

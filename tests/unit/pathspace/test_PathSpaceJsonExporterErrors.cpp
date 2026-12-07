@@ -105,8 +105,8 @@ TEST_CASE("PathSpace JSON exporter skips malformed serialized snapshots") {
     InputData input{value};
     NodeData  nodeData{input};
 
-    auto rawSize = nodeData.data.rawSize();
-    nodeData.data.frontOffset = rawSize + 1;
+    auto rawSize = Access::buffer(nodeData).rawSize();
+    Access::frontOffset(Access::buffer(nodeData)) = rawSize + 1;
 
     CorruptSnapshotSpace space{std::move(nodeData)};
 
@@ -171,8 +171,8 @@ TEST_CASE("PathSpace JSON exporter handles corrupt serialized payloads") {
     {
         std::lock_guard<std::mutex> guard(valueNode->payloadMutex);
         REQUIRE(valueNode->data != nullptr);
-        REQUIRE_FALSE(valueNode->data->valueSizes.empty());
-        valueNode->data->valueSizes.front() = std::numeric_limits<std::size_t>::max();
+        REQUIRE_FALSE(Access::valueSizes(*valueNode->data).empty());
+        Access::valueSizes(*valueNode->data).front() = std::numeric_limits<std::size_t>::max();
     }
 
     PathSpaceJsonOptions options;

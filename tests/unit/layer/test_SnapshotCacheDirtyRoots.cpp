@@ -1,5 +1,7 @@
 #include "SnapshotCachedPathSpaceTestSupport.hpp"
 
+using SnapshotAccess = SnapshotCacheTestSupport::Access;
+
 TEST_SUITE_BEGIN("pathspace.snapshot_cache.dirty_roots");
 
 TEST_CASE("Snapshot cache markSnapshotDirty is ignored when disabled") {
@@ -13,7 +15,7 @@ TEST_CASE("Snapshot cache markSnapshotDirty is ignored when disabled") {
     });
 
     auto before = cached.snapshotMetrics();
-    cached.markSnapshotDirty("/value");
+    SnapshotAccess::markSnapshotDirty(cached, "/value");
     auto after = cached.snapshotMetrics();
 
     CHECK(after.hits == before.hits);
@@ -31,19 +33,19 @@ TEST_CASE("Snapshot cache retains shorter non-prefix dirty roots") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
-    cached.markSnapshotDirty("/b");
+    SnapshotAccess::markSnapshotDirty(cached, "/b");
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
     auto before = cached.snapshotMetrics();
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"/b"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"/b"}, meta, Out{}, &outValue));
     auto afterFirst = cached.snapshotMetrics();
     CHECK(afterFirst.misses >= before.misses + 1);
 
-    cached.markSnapshotDirty("/alpha/beta");
+    SnapshotAccess::markSnapshotDirty(cached, "/alpha/beta");
     auto beforeSecond = cached.snapshotMetrics();
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"/b"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"/b"}, meta, Out{}, &outValue));
     auto afterSecond = cached.snapshotMetrics();
     CHECK(afterSecond.misses >= beforeSecond.misses + 1);
 }
@@ -58,14 +60,14 @@ TEST_CASE("Snapshot cache keeps dirty roots for invalid canonical paths") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
-    cached.markSnapshotDirty("relative/./bad");
+    SnapshotAccess::markSnapshotDirty(cached, "relative/./bad");
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
 
     auto before = cached.snapshotMetrics();
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"relative/./bad"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"relative/./bad"}, meta, Out{}, &outValue));
     auto after = cached.snapshotMetrics();
     CHECK(after.misses >= before.misses + 1);
 }
@@ -80,14 +82,14 @@ TEST_CASE("Snapshot cache empty path does not match dirty roots") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
-    cached.markSnapshotDirty("relative/./bad");
+    SnapshotAccess::markSnapshotDirty(cached, "relative/./bad");
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
 
     auto before = cached.snapshotMetrics();
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{""}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{""}, meta, Out{}, &outValue));
     auto after = cached.snapshotMetrics();
     CHECK(after.misses >= before.misses + 1);
 }
@@ -105,19 +107,19 @@ TEST_CASE("Snapshot cache markSnapshotDirty widens roots") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     auto first = cached.read<int>("/other");
     REQUIRE(first.has_value());
 
-    cached.markSnapshotDirty("/short");
+    SnapshotAccess::markSnapshotDirty(cached, "/short");
     auto mid = cached.snapshotMetrics();
     auto stillHit = cached.read<int>("/other");
     REQUIRE(stillHit.has_value());
     auto afterShort = cached.snapshotMetrics();
     CHECK(afterShort.hits >= mid.hits + 1);
 
-    cached.markSnapshotDirty("/");
+    SnapshotAccess::markSnapshotDirty(cached, "/");
     auto beforeRoot = cached.snapshotMetrics();
     auto rootMiss = cached.read<int>("/other");
     REQUIRE(rootMiss.has_value());

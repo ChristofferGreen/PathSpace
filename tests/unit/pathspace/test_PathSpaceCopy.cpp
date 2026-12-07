@@ -1,6 +1,4 @@
-#define private public
 #include "core/NodeData.hpp"
-#undef private
 #include "PathSpace.hpp"
 #include "core/PodPayload.hpp"
 #include "core/Error.hpp"
@@ -11,8 +9,24 @@
 #include "third_party/doctest.h"
 
 #include <chrono>
+#include <deque>
+#include <memory>
+#include <vector>
 
 using namespace SP;
+
+namespace {
+struct PathSpaceCopyTag;
+using Access = SP::Testing::PrivateAccess<PathSpaceCopyTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathSpaceCopyTag> {
+    using NestedSlot = NodeData::NestedSlot;
+
+    static auto nestedSlots(NodeData& data) -> std::vector<std::shared_ptr<NestedSlot>>& { return data.nestedSlots; }
+    static auto types(NodeData& data) -> std::deque<ElementType>& { return data.types; }
+};
 
 TEST_SUITE("pathspace.copy") {
 
@@ -326,13 +340,13 @@ TEST_CASE("copy handles missing snapshots with mixed nested slots") {
     REQUIRE(node != nullptr);
     REQUIRE(node->data);
 
-    node->data->nestedSlots.push_back(nullptr);
-    auto dummySlot = std::make_shared<NodeData::NestedSlot>();
+    Access::nestedSlots(*node->data).push_back(nullptr);
+    auto dummySlot = std::make_shared<Access::NestedSlot>();
     dummySlot->ptr = std::make_unique<DummyNestedSpace>();
     dummySlot->self = dummySlot;
-    node->data->nestedSlots.push_back(dummySlot);
+    Access::nestedSlots(*node->data).push_back(dummySlot);
 
-    node->data->types.clear();
+    Access::types(*node->data).clear();
 
     PathSpace::CopyStats stats{};
     auto clone = source.clone(&stats);

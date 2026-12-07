@@ -2,6 +2,7 @@
 #include "Task.hpp"
 #include "Executor.hpp"
 #include "core/Error.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -19,6 +20,8 @@ namespace SP {
 
 
 class TaskPool : public Executor {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     explicit TaskPool(size_t threadCount = std::thread::hardware_concurrency());
     ~TaskPool() override;

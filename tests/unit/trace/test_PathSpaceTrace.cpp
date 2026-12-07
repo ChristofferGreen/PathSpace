@@ -1,6 +1,4 @@
-#define private public
 #include "task/TaskPool.hpp"
-#undef private
 #include "trace/PathSpaceTrace.hpp"
 #include "third_party/doctest.h"
 
@@ -18,6 +16,24 @@ using namespace SP::PathSpaceTrace;
 using namespace std::chrono_literals;
 
 namespace {
+struct PathSpaceTraceTag;
+using Access = SP::Testing::PrivateAccess<PathSpaceTraceTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathSpaceTraceTag> {
+    static auto traceMutex(TaskPool& pool) -> auto& { return pool.traceMutex; }
+    static auto traceEvents(TaskPool& pool) -> auto& { return pool.traceEvents; }
+    static auto traceQueueStarts(TaskPool& pool) -> auto& { return pool.traceQueueStarts; }
+    static auto traceNamedThreads(TaskPool& pool) -> auto& { return pool.traceNamedThreads; }
+    static auto tracePath(TaskPool& pool) -> auto& { return pool.tracePath; }
+    static auto traceNdjsonPath(TaskPool& pool) -> auto& { return pool.traceNdjsonPath; }
+    static auto traceEnabled(TaskPool& pool) -> auto& { return pool.traceEnabled; }
+    static auto traceStartMicros(TaskPool& pool) -> auto& { return pool.traceStartMicros; }
+    using TaskTraceEvent = TaskPool::TaskTraceEvent;
+};
+
+namespace {
 
 struct TaskPoolTraceGuard {
     TaskPool& pool;
@@ -25,39 +41,39 @@ struct TaskPoolTraceGuard {
     int64_t traceStartMicros;
     std::string tracePath;
     std::string traceNdjsonPath;
-    std::vector<TaskPool::TaskTraceEvent> traceEvents;
+    std::vector<Access::TaskTraceEvent> traceEvents;
     std::unordered_map<Task*, std::pair<int64_t, uint64_t>> traceQueueStarts;
     std::unordered_set<uint64_t> traceNamedThreads;
 
     TaskPoolTraceGuard()
         : pool(TaskPool::Instance()) {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        traceEnabled = pool.traceEnabled.load(std::memory_order_relaxed);
-        traceStartMicros = pool.traceStartMicros.load(std::memory_order_relaxed);
-        tracePath = pool.tracePath;
-        traceNdjsonPath = pool.traceNdjsonPath;
-        traceEvents = pool.traceEvents;
-        traceQueueStarts = pool.traceQueueStarts;
-        traceNamedThreads = pool.traceNamedThreads;
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        traceEnabled = Access::traceEnabled(pool).load(std::memory_order_relaxed);
+        traceStartMicros = Access::traceStartMicros(pool).load(std::memory_order_relaxed);
+        tracePath = Access::tracePath(pool);
+        traceNdjsonPath = Access::traceNdjsonPath(pool);
+        traceEvents = Access::traceEvents(pool);
+        traceQueueStarts = Access::traceQueueStarts(pool);
+        traceNamedThreads = Access::traceNamedThreads(pool);
 
-        pool.traceEnabled.store(false, std::memory_order_relaxed);
-        pool.traceStartMicros.store(0, std::memory_order_relaxed);
-        pool.tracePath.clear();
-        pool.traceNdjsonPath.clear();
-        pool.traceEvents.clear();
-        pool.traceQueueStarts.clear();
-        pool.traceNamedThreads.clear();
+        Access::traceEnabled(pool).store(false, std::memory_order_relaxed);
+        Access::traceStartMicros(pool).store(0, std::memory_order_relaxed);
+        Access::tracePath(pool).clear();
+        Access::traceNdjsonPath(pool).clear();
+        Access::traceEvents(pool).clear();
+        Access::traceQueueStarts(pool).clear();
+        Access::traceNamedThreads(pool).clear();
     }
 
     ~TaskPoolTraceGuard() {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        pool.tracePath = tracePath;
-        pool.traceNdjsonPath = traceNdjsonPath;
-        pool.traceEvents = traceEvents;
-        pool.traceQueueStarts = traceQueueStarts;
-        pool.traceNamedThreads = traceNamedThreads;
-        pool.traceStartMicros.store(traceStartMicros, std::memory_order_relaxed);
-        pool.traceEnabled.store(traceEnabled, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        Access::tracePath(pool) = tracePath;
+        Access::traceNdjsonPath(pool) = traceNdjsonPath;
+        Access::traceEvents(pool) = traceEvents;
+        Access::traceQueueStarts(pool) = traceQueueStarts;
+        Access::traceNamedThreads(pool) = traceNamedThreads;
+        Access::traceStartMicros(pool).store(traceStartMicros, std::memory_order_relaxed);
+        Access::traceEnabled(pool).store(traceEnabled, std::memory_order_relaxed);
     }
 };
 
@@ -152,7 +168,7 @@ TEST_CASE("ScopedOp skips update when trace time goes backwards") {
 
     {
         ScopedOp scope(Op::Read);
-        pool.traceStartMicros.store(std::numeric_limits<int64_t>::max(), std::memory_order_relaxed);
+        Access::traceStartMicros(pool).store(std::numeric_limits<int64_t>::max(), std::memory_order_relaxed);
     }
 
     std::lock_guard<std::mutex> lock(gMutex);
@@ -187,19 +203,19 @@ TEST_CASE("EndGroup emits trace spans and resets totals") {
 
     size_t before = 0;
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        before = pool.traceEvents.size();
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        before = Access::traceEvents(pool).size();
     }
 
     EndGroup(pool, 22, startUs, endUs);
 
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        CHECK(pool.traceEvents.size() > before);
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        CHECK(Access::traceEvents(pool).size() > before);
         auto has_name = [&](std::string const& name) {
-            return std::any_of(pool.traceEvents.begin() + static_cast<long>(before),
-                               pool.traceEvents.end(),
-                               [&](TaskPool::TaskTraceEvent const& e) { return e.name == name; });
+            return std::any_of(Access::traceEvents(pool).begin() + static_cast<long>(before),
+                               Access::traceEvents(pool).end(),
+                               [&](Access::TaskTraceEvent const& e) { return e.name == name; });
         };
         CHECK(has_name("PathSpace"));
         CHECK(has_name("read"));
@@ -237,19 +253,19 @@ TEST_CASE("EndGroup scales spans when totals exceed frame duration") {
 
     size_t before = 0;
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        before = pool.traceEvents.size();
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        before = Access::traceEvents(pool).size();
     }
 
     EndGroup(pool, 99, startUs, endUs);
 
-    std::vector<TaskPool::TaskTraceEvent> events;
+    std::vector<Access::TaskTraceEvent> events;
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        events.assign(pool.traceEvents.begin() + static_cast<long>(before), pool.traceEvents.end());
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        events.assign(Access::traceEvents(pool).begin() + static_cast<long>(before), Access::traceEvents(pool).end());
     }
 
-    auto findEvent = [&](std::string const& name) -> std::optional<TaskPool::TaskTraceEvent> {
+    auto findEvent = [&](std::string const& name) -> std::optional<Access::TaskTraceEvent> {
         for (auto const& e : events) {
             if (e.name == name) return e;
         }
@@ -280,15 +296,15 @@ TEST_CASE("EndGroup is a no-op for zero or reversed time windows") {
 
     size_t before = 0;
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        before = pool.traceEvents.size();
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        before = Access::traceEvents(pool).size();
     }
 
     EndGroup(pool, 101, 0, 100);      // start is zero
     EndGroup(pool, 102, 200, 150);    // end before start
 
-    std::lock_guard<std::mutex> lock(pool.traceMutex);
-    CHECK(pool.traceEvents.size() == before);
+    std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+    CHECK(Access::traceEvents(pool).size() == before);
 }
 
 TEST_CASE("EndGroup clears totals when no time is recorded") {
@@ -325,15 +341,15 @@ TEST_CASE("EndGroup is a no-op when no totals are recorded") {
 
     size_t before = 0;
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        before = pool.traceEvents.size();
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        before = Access::traceEvents(pool).size();
     }
 
     EndGroup(pool, 4242, 100, 200);
 
     {
-        std::lock_guard<std::mutex> lock(pool.traceMutex);
-        CHECK(pool.traceEvents.size() == before);
+        std::lock_guard<std::mutex> lock(Access::traceMutex(pool));
+        CHECK(Access::traceEvents(pool).size() == before);
     }
 }
 }

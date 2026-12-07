@@ -21,6 +21,7 @@
 #include "type/InputData.hpp"
 #include "type/InputMetadata.hpp"
 #include "type/InputMetadataT.hpp"
+#include "core/TestAccess.hpp"
 #include <cstddef>
 #include <functional>
 #include <array>
@@ -137,6 +138,8 @@ using SpanPackConstCallback = std::function<std::optional<Error>(std::span<RawCo
 using SpanPackMutCallback   = std::function<SpanPackResult(std::span<RawMutSpan const>)>;
 
 class ValueHandle {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     ValueHandle() = default;
     ValueHandle(ValueHandle const&) = default;
@@ -372,6 +375,8 @@ using PathVisitor = std::function<VisitControl(PathEntry const&, ValueHandle&)>;
  * - Core virtual hooks (in/out/shutdown/notify) and state.
  */
 class PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     // ---------- Public API ----------
     virtual ~PathSpaceBase() {

@@ -67,8 +67,8 @@ TEST_CASE("PathSpace JSON exporter emits placeholder for missing type info") {
     {
         std::lock_guard<std::mutex> guard(typeNode->payloadMutex);
         REQUIRE(typeNode->data != nullptr);
-        REQUIRE_FALSE(typeNode->data->types.empty());
-        typeNode->data->types.front().typeInfo = nullptr;
+        REQUIRE_FALSE(Access::types(*typeNode->data).empty());
+        Access::types(*typeNode->data).front().typeInfo = nullptr;
     }
 
     PathSpaceJsonOptions options;
@@ -97,8 +97,8 @@ TEST_CASE("PathSpace JSON exporter maps unusual data categories") {
     {
         std::lock_guard<std::mutex> guard(valueNode->payloadMutex);
         REQUIRE(valueNode->data != nullptr);
-        REQUIRE_FALSE(valueNode->data->types.empty());
-        valueNode->data->types.front().category = DataCategory::FunctionPointer;
+        REQUIRE_FALSE(Access::types(*valueNode->data).empty());
+        Access::types(*valueNode->data).front().category = DataCategory::FunctionPointer;
     }
 
     PathSpaceJsonOptions options;
@@ -112,7 +112,7 @@ TEST_CASE("PathSpace JSON exporter maps unusual data categories") {
 
     {
         std::lock_guard<std::mutex> guard(valueNode->payloadMutex);
-        valueNode->data->types.front().category = static_cast<DataCategory>(99);
+        Access::types(*valueNode->data).front().category = static_cast<DataCategory>(99);
     }
 
     auto doc2  = dump(space, options);

@@ -1,18 +1,27 @@
 #include "third_party/doctest.h"
 
-#define protected public
 #include <pathspace/layer/BoundedPathSpace.hpp>
 #include <pathspace/PathSpace.hpp>
-#undef protected
 
 #include <pathspace/core/Node.hpp>
 #include <pathspace/core/PathSpaceContext.hpp>
+#include "core/TestAccess.hpp"
 
 #include <string>
 #include <atomic>
 #include <mutex>
 
 using namespace SP;
+
+namespace {
+struct BoundedPathSpacePrivatesTag;
+using Access = SP::Testing::PrivateAccess<BoundedPathSpacePrivatesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<BoundedPathSpacePrivatesTag> {
+    static auto rootNode(PathSpaceBase& space) -> Node* { return space.getRootNode(); }
+};
 
 namespace {
 struct TestEvent {
@@ -234,10 +243,10 @@ TEST_CASE("BoundedPathSpace forwards visit and exposes backing root node") {
     REQUIRE(visitResult.has_value());
     CHECK(visited >= 1);
 
-    CHECK(bounded.getRootNode() == backing->getRootNode());
+    CHECK(Access::rootNode(bounded) == Access::rootNode(*backing));
 
     BoundedPathSpace missing{nullptr, 1};
-    CHECK(missing.getRootNode() == nullptr);
+    CHECK(Access::rootNode(missing) == nullptr);
 }
 
 TEST_CASE("BoundedPathSpace surfaces backing errors and forwards control helpers") {

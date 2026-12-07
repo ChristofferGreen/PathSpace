@@ -1,6 +1,4 @@
-#define private public
 #include "history/UndoJournalPersistence.hpp"
-#undef private
 #include "history/UndoJournalState.hpp"
 
 #include "third_party/doctest.h"
@@ -15,6 +13,16 @@
 
 using namespace SP::History::UndoJournal;
 using SP::Expected;
+
+namespace {
+struct UndoJournalPersistenceCoverageTag;
+using Access = SP::Testing::PrivateAccess<UndoJournalPersistenceCoverageTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<UndoJournalPersistenceCoverageTag> {
+    static auto handle(JournalFileWriter& writer) -> std::FILE*& { return writer.handle; }
+};
 
 namespace {
 
@@ -347,14 +355,14 @@ TEST_SUITE("history.journal.persistence.coverage") {
         writeHeader(path, JournalFileMagic, JournalFileVersion);
 
         JournalFileWriter writer(path);
-        writer.handle = std::fopen(path.string().c_str(), "rb");
-        REQUIRE(writer.handle != nullptr);
+        Access::handle(writer) = std::fopen(path.string().c_str(), "rb");
+        REQUIRE(Access::handle(writer) != nullptr);
 
         auto result = writer.append(makeEntry(1));
         CHECK_FALSE(result.has_value());
         CHECK(result.error().code == SP::Error::Code::UnknownError);
 
-        std::fclose(writer.handle);
-        writer.handle = nullptr;
+        std::fclose(Access::handle(writer));
+        Access::handle(writer) = nullptr;
     }
 }

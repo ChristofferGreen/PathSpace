@@ -5,7 +5,7 @@ TEST_SUITE_BEGIN("history.undoable.coverage.guards");
 TEST_CASE("UndoableSpace enableHistory reports invalid existing roots") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     auto invalidState = std::make_shared<UndoJournalRootState>();
-    space.journalRoots.emplace("/bad/../root", invalidState);
+    Access::journalRoots(space).emplace("/bad/../root", invalidState);
 
     HistoryOptions opts;
     opts.useMutationJournal = true;
@@ -16,7 +16,7 @@ TEST_CASE("UndoableSpace enableHistory reports invalid existing roots") {
 
 TEST_CASE("UndoableSpace findJournalRootByPath rejects malformed paths") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
-    auto matched = space.findJournalRootByPath("/bad/../path");
+    auto matched = Access::findJournalRootByPath(space, "/bad/../path");
     CHECK_FALSE(matched.has_value());
 }
 
@@ -26,7 +26,7 @@ TEST_CASE("UndoableSpace findJournalRootByPath finds nearest history root") {
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto matched = space.findJournalRootByPath("/doc/value");
+    auto matched = Access::findJournalRootByPath(space, "/doc/value");
     REQUIRE(matched.has_value());
     CHECK(matched->key == "/doc");
     CHECK(matched->relativePath == "value");
@@ -51,8 +51,8 @@ TEST_CASE("UndoableSpace insert rejects mismatched journal components") {
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     REQUIRE(stateIt->second);
     stateIt->second->components = {"other"};
 
@@ -67,8 +67,8 @@ TEST_CASE("UndoableSpace take rejects mismatched journal components") {
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     REQUIRE(stateIt->second);
     stateIt->second->components = {"other"};
 

@@ -1,7 +1,5 @@
-#define private public
 #include "history/UndoJournalEntry.hpp"
 #include "history/UndoJournalState.hpp"
-#undef private
 
 #include "third_party/doctest.h"
 
@@ -10,6 +8,17 @@
 #include <string>
 
 using namespace SP::History::UndoJournal;
+
+namespace {
+struct UndoJournalStateTag;
+using Access = SP::Testing::PrivateAccess<UndoJournalStateTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<UndoJournalStateTag> {
+    static auto cursorIndex(JournalState& state) -> std::size_t& { return state.cursorIndex; }
+    static auto entries(JournalState const& state) -> auto const& { return state.entries; }
+};
 
 namespace {
 
@@ -206,10 +215,10 @@ TEST_SUITE("history.journal.state") {
         state.append(makeEntry(2, "b"));
 
         // Force an out-of-range cursor to exercise the safety clamp.
-        state.cursorIndex = state.entries.size() + 5;
+        Access::cursorIndex(state) = Access::entries(state).size() + 5;
         state.setRetentionPolicy(state.policy());
 
-        CHECK(state.cursorIndex == state.entries.size());
+        CHECK(Access::cursorIndex(state) == Access::entries(state).size());
     }
 
     TEST_CASE("serialization round-trips journal entries") {

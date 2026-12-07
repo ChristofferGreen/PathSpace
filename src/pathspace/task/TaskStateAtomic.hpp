@@ -1,5 +1,6 @@
 #pragma once
 #include "TaskState.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <string_view>
@@ -8,6 +9,8 @@ namespace SP {
 
 // Thread-safe wrapper for managing task state transitions
 struct TaskStateAtomic {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     TaskStateAtomic() = default;                              // Default constructor initializes to NotStarted
     TaskStateAtomic(const TaskStateAtomic& other);            // Copy constructor takes a snapshot of the other state
     TaskStateAtomic& operator=(const TaskStateAtomic& other); // Copy assignment takes a snapshot of the other state

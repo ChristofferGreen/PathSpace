@@ -1,6 +1,4 @@
-#define private public
 #include "task/Task.hpp"
-#undef private
 #include "core/ExecutionCategory.hpp"
 #include "third_party/doctest.h"
 
@@ -13,6 +11,9 @@
 using namespace SP;
 
 namespace {
+
+struct TaskCreateTag;
+using Access = SP::Testing::PrivateAccess<TaskCreateTag>;
 
 struct DummySink : NotificationSink {
     void notify(const std::string&) override {}
@@ -39,6 +40,22 @@ struct RecordingExecutor : Executor {
 
 } // namespace
 
+template <>
+struct SP::Testing::PrivateAccess<TaskCreateTag> {
+    static auto makeTask() -> std::shared_ptr<Task> {
+        return std::shared_ptr<Task>(new Task{});
+    }
+    static auto space(Task& task) -> PathSpaceBase*& { return task.space; }
+    static auto state(Task& task) -> TaskStateAtomic& { return task.state; }
+    static auto function(Task& task) -> auto& { return task.function; }
+    static auto resultCopyFn(Task& task) -> auto& { return task.resultCopyFn; }
+    static auto result(Task& task) -> std::any& { return task.result; }
+    static auto executionCategory(Task& task) -> ExecutionCategory& { return task.executionCategory; }
+    static auto notifier(Task& task) -> std::weak_ptr<NotificationSink>& { return task.notifier; }
+    static auto notificationPath(Task& task) -> std::string& { return task.notificationPath; }
+    static auto executor(Task& task) -> Executor*& { return task.executor; }
+};
+
 TEST_SUITE("task.task_create") {
 TEST_CASE("Task::Create wires notifier, path, and execution category") {
     auto sink = std::make_shared<DummySink>();
@@ -48,17 +65,17 @@ TEST_CASE("Task::Create wires notifier, path, and execution category") {
                              ExecutionCategory::Unknown);
 
     REQUIRE(task);
-    CHECK(task->notificationPath == "/task/path");
-    CHECK_FALSE(task->notifier.expired());
-    CHECK(task->executionCategory == ExecutionCategory::Immediate);
+    CHECK(Access::notificationPath(*task) == "/task/path");
+    CHECK_FALSE(Access::notifier(*task).expired());
+    CHECK(Access::executionCategory(*task) == ExecutionCategory::Immediate);
 
     DummyExecutor exec;
     task->setExecutor(&exec);
-    CHECK(task->executor == &exec);
+    CHECK(Access::executor(*task) == &exec);
 
     REQUIRE(task->tryStart());
     REQUIRE(task->transitionToRunning());
-    task->function(*task, false);
+    Access::function(*task)(*task, false);
     task->markCompleted();
 
     int out = 0;
@@ -85,17 +102,17 @@ TEST_CASE("Task::Create with PathSpaceBase wires space pointer and defaults cate
                              ExecutionCategory::Unknown);
 
     REQUIRE(task);
-    CHECK(task->space == space);
-    CHECK(task->notificationPath == "/task/space");
-    CHECK(task->executionCategory == ExecutionCategory::Immediate);
-    CHECK(task->notifier.expired());
+    CHECK(Access::space(*task) == space);
+    CHECK(Access::notificationPath(*task) == "/task/space");
+    CHECK(Access::executionCategory(*task) == ExecutionCategory::Immediate);
+    CHECK(Access::notifier(*task).expired());
 
     task->setLabel("SpaceTask");
     CHECK(task->getLabel() == "SpaceTask");
 
     REQUIRE(task->tryStart());
     REQUIRE(task->transitionToRunning());
-    task->function(*task, false);
+    Access::function(*task)(*task, false);
     task->markCompleted();
 
     int out = 0;
@@ -123,14 +140,14 @@ TEST_CASE("Task::Create rejects non-callable inputs") {
 TEST_CASE("Task::Create without PathSpaceBase keeps space null") {
     auto task = Task::Create([](Task&, bool) {});
     REQUIRE(task);
-    CHECK(task->space == nullptr);
-    CHECK(task->notificationPath.empty());
-    CHECK(static_cast<bool>(task->function));
+    CHECK(Access::space(*task) == nullptr);
+    CHECK(Access::notificationPath(*task).empty());
+    CHECK(static_cast<bool>(Access::function(*task)));
 }
 
 TEST_CASE("Task::resultCopy waits until completion") {
-    auto task = std::make_shared<Task>();
-    task->resultCopyFn = [](std::any const& from, void* const to) {
+    auto task = Access::makeTask();
+    Access::resultCopyFn(*task) = [](std::any const& from, void* const to) {
         *static_cast<int*>(to) = std::any_cast<int>(from);
     };
 
@@ -141,7 +158,7 @@ TEST_CASE("Task::resultCopy waits until completion") {
     std::thread finisher([&]() {
         started.store(true, std::memory_order_release);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        task->result = 7;
+        Access::result(*task) = 7;
         task->markCompleted();
     });
 
@@ -153,7 +170,7 @@ TEST_CASE("Task::resultCopy waits until completion") {
     task->resultCopy(&out);
     finisher.join();
 
-    CHECK(task->state.isCompleted());
+    CHECK(Access::state(*task).isCompleted());
     CHECK(out == 7);
 }
 
@@ -170,7 +187,7 @@ TEST_CASE("Task state helpers expose failed transitions") {
 
     task->markFailed();
     CHECK_FALSE(task->isCompleted());
-    CHECK(task->state.isFailed());
+    CHECK(Access::state(*task).isFailed());
 }
 
 TEST_CASE("Executor shared_ptr submit forwards to weak overload") {

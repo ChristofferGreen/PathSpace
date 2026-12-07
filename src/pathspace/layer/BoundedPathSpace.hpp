@@ -2,6 +2,7 @@
 
 #include "PathSpace.hpp"
 #include "core/PathSpaceContext.hpp"
+#include "core/TestAccess.hpp"
 
 #include <mutex>
 #include <string>
@@ -21,6 +22,8 @@ namespace SP {
 //   execution reports ExecutionFailed and also removes the entry, so it is counted as well).
 // - Reads without pop leave the count unchanged.
 class BoundedPathSpace final : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     BoundedPathSpace(std::shared_ptr<PathSpaceBase> backing, std::size_t maxItems)
         : backing(std::move(backing)), maxItems(maxItems ? maxItems : 1) {}

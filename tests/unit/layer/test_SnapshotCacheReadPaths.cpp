@@ -1,5 +1,7 @@
 #include "SnapshotCachedPathSpaceTestSupport.hpp"
 
+using SnapshotAccess = SnapshotCacheTestSupport::Access;
+
 TEST_SUITE_BEGIN("pathspace.snapshot_cache.read_paths");
 
 TEST_CASE("Snapshot cache trySnapshotRead handles empty and relative paths") {
@@ -12,14 +14,14 @@ TEST_CASE("Snapshot cache trySnapshotRead handles empty and relative paths") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
     auto before = cached.snapshotMetrics();
 
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{""}, meta, Out{}, &outValue));
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"relative"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{""}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"relative"}, meta, Out{}, &outValue));
 
     auto after = cached.snapshotMetrics();
     CHECK(after.misses >= before.misses + 2);
@@ -32,7 +34,7 @@ TEST_CASE("Snapshot cache trySnapshotRead returns false before configuration") {
     InputMetadata meta{InputMetadataT<int>{}};
     int outValue = 0;
 
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"/missing"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"/missing"}, meta, Out{}, &outValue));
     auto metrics = cached.snapshotMetrics();
     CHECK(metrics.hits == 0);
     CHECK(metrics.misses == 0);
@@ -49,21 +51,21 @@ TEST_CASE("Snapshot cache trySnapshotRead reports deserialize failure") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     InputMetadata meta{InputMetadataT<float>{}};
     float outValue = 0.0f;
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"/value"}, meta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"/value"}, meta, Out{}, &outValue));
 }
 
 TEST_CASE("Snapshot cache listChildrenCanonical handles missing backing and invalid paths") {
     SnapshotCachedPathSpace missing{std::shared_ptr<PathSpaceBase>{}};
-    CHECK(missing.listChildrenCanonical("/anything").empty());
-    CHECK_FALSE(missing.typedPeekFuture("/anything").has_value());
+    CHECK(SnapshotAccess::listChildrenCanonical(missing, "/anything").empty());
+    CHECK_FALSE(SnapshotAccess::typedPeekFuture(missing, "/anything").has_value());
 
     auto backing = std::make_shared<PathSpace>();
     SnapshotCachedPathSpace cached{backing};
-    CHECK(cached.listChildrenCanonical("relative/path").empty());
+    CHECK(SnapshotAccess::listChildrenCanonical(cached, "relative/path").empty());
 }
 
 TEST_CASE("Snapshot cache bypasses snapshot for pop, block, and execution") {
@@ -77,7 +79,7 @@ TEST_CASE("Snapshot cache bypasses snapshot for pop, block, and execution") {
         .maxDirtyRoots = 8,
     });
     cached.rebuildSnapshotNow();
-    cached.stopSnapshotWorker();
+    SnapshotAccess::stopSnapshotWorker(cached);
 
     auto beforePop = cached.snapshotMetrics();
     auto popped = cached.take<int>("/item");
@@ -97,7 +99,7 @@ TEST_CASE("Snapshot cache bypasses snapshot for pop, block, and execution") {
     execMeta.dataCategory = DataCategory::Execution;
     execMeta.typeInfo = &typeid(int);
     int outValue = 0;
-    CHECK_FALSE(cached.trySnapshotRead(Iterator{"/item"}, execMeta, Out{}, &outValue));
+    CHECK_FALSE(SnapshotAccess::trySnapshotRead(cached, Iterator{"/item"}, execMeta, Out{}, &outValue));
 }
 
 TEST_CASE("Snapshot cache snapshots nested spaces") {

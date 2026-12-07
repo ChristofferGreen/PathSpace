@@ -1,5 +1,6 @@
 #pragma once
 #include "path/TransparentString.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -14,8 +15,12 @@
 namespace SP {
 
 struct WaitMap {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     struct WaiterEntry;
     struct Guard {
+        template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
         Guard(WaitMap& waitMap, std::string_view path, std::uint64_t initialVersion, bool countImmediately);
 
         Guard(Guard const&) = delete;

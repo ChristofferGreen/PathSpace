@@ -1,9 +1,9 @@
-#define private public
 #include "core/PodPayload.hpp"
-#undef private
 
 #include "third_party/doctest.h"
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 
 using namespace SP;
@@ -52,7 +52,18 @@ struct DummyPayload final : PodPayloadBase {
     std::optional<std::size_t> packSpanStart() const noexcept override { return std::nullopt; }
     void markPackSpanStart(std::size_t) noexcept override {}
 };
+
+struct PodPayloadCorruptionTag;
+using Access = SP::Testing::PrivateAccess<PodPayloadCorruptionTag>;
 } // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PodPayloadCorruptionTag> {
+    static auto head(PodPayload<int>& payload) -> std::atomic<std::size_t>& { return payload.head_; }
+    static auto publishedTail(PodPayload<int>& payload) -> std::atomic<std::size_t>& { return payload.publishedTail_; }
+    static auto bufferCapacity(PodPayload<int> const& payload) -> std::size_t { return payload.buffer_->capacity; }
+    static auto ensureCapacity(PodPayload<int>& payload, std::size_t needed) -> void { payload.ensureCapacity(needed); }
+};
 
 TEST_SUITE("core.pod_payload.corruption") {
 TEST_CASE("PodPayloadBase pinned wrappers call through raw spans") {
@@ -93,8 +104,8 @@ TEST_CASE("PodPayloadBase pinned wrappers call through raw spans") {
 
 TEST_CASE("PodPayload span helpers report corrupted indices") {
     PodPayload<int> payload;
-    payload.head_.store(2, std::memory_order_relaxed);
-    payload.publishedTail_.store(1, std::memory_order_relaxed);
+    Access::head(payload).store(2, std::memory_order_relaxed);
+    Access::publishedTail(payload).store(1, std::memory_order_relaxed);
 
     auto err = payload.withSpanRaw([](void const*, std::size_t) {});
     REQUIRE(err.has_value());
@@ -131,17 +142,17 @@ TEST_CASE("PodPayload span helpers report corrupted indices") {
 
 TEST_CASE("PodPayload read/take report buffer bounds errors") {
     PodPayload<int> payload;
-    auto cap = payload.buffer_->capacity;
-    payload.head_.store(cap + 1, std::memory_order_relaxed);
-    payload.publishedTail_.store(cap + 2, std::memory_order_relaxed);
+    auto cap = Access::bufferCapacity(payload);
+    Access::head(payload).store(cap + 1, std::memory_order_relaxed);
+    Access::publishedTail(payload).store(cap + 2, std::memory_order_relaxed);
 
     int out = 0;
     auto readErr = payload.read(&out);
     REQUIRE(readErr.has_value());
     CHECK(readErr->code == Error::Code::UnknownError);
 
-    payload.head_.store(cap + 1, std::memory_order_relaxed);
-    payload.publishedTail_.store(cap + 2, std::memory_order_relaxed);
+    Access::head(payload).store(cap + 1, std::memory_order_relaxed);
+    Access::publishedTail(payload).store(cap + 2, std::memory_order_relaxed);
 
     auto takeErr = payload.take(&out);
     REQUIRE(takeErr.has_value());
@@ -150,12 +161,12 @@ TEST_CASE("PodPayload read/take report buffer bounds errors") {
 
 TEST_CASE("PodPayload ensureCapacity handles small and oversized requests") {
     PodPayload<int> payload;
-    auto cap = payload.buffer_->capacity;
+    auto cap = Access::bufferCapacity(payload);
 
-    payload.ensureCapacity(1);
-    CHECK(payload.buffer_->capacity == cap);
+    Access::ensureCapacity(payload, 1);
+    CHECK(Access::bufferCapacity(payload) == cap);
 
-    payload.ensureCapacity(cap * 2);
-    CHECK(payload.buffer_->capacity >= cap * 2 + 1);
+    Access::ensureCapacity(payload, cap * 2);
+    CHECK(Access::bufferCapacity(payload) >= cap * 2 + 1);
 }
 } // TEST_SUITE

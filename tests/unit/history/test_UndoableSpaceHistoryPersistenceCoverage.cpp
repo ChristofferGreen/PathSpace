@@ -82,13 +82,13 @@ TEST_CASE("UndoableSpace persistence setup validates tokens") {
     state.rootPath = "/doc";
 
     state.options.persistenceNamespace = "bad/ns";
-    auto badNamespace = space.ensureJournalPersistenceSetup(state);
+    auto badNamespace = Access::ensureJournalPersistenceSetup(space, state);
     CHECK_FALSE(badNamespace.has_value());
     CHECK(badNamespace.error().code == Error::Code::InvalidPermissions);
 
     state.options.persistenceNamespace = "";
     state.encodedRoot = "bad/ns";
-    auto badRoot = space.ensureJournalPersistenceSetup(state);
+    auto badRoot = Access::ensureJournalPersistenceSetup(space, state);
     CHECK_FALSE(badRoot.has_value());
     CHECK(badRoot.error().code == Error::Code::InvalidPermissions);
 }
@@ -107,7 +107,7 @@ TEST_CASE("UndoableSpace loadJournalPersistence resets on missing file") {
     state.telemetry.trimmedBytes = 8;
     state.telemetry.trimOperations = 2;
 
-    auto result = space.loadJournalPersistence(state);
+    auto result = Access::loadJournalPersistence(space, state);
     CHECK(result.has_value());
     CHECK(state.liveBytes == 0);
     CHECK(state.nextSequence == 0);
@@ -137,7 +137,7 @@ TEST_CASE("UndoableSpace loadJournalPersistence replays valid entries") {
         REQUIRE(writer.flush().has_value());
     }
 
-    auto result = space.loadJournalPersistence(state);
+    auto result = Access::loadJournalPersistence(space, state);
     CHECK(result.has_value());
     CHECK(state.journal.size() == 1);
     CHECK(state.journal.entryAt(0).path == "/doc/value");
@@ -162,7 +162,7 @@ TEST_CASE("UndoableSpace loadJournalPersistence surfaces decode failures") {
         REQUIRE(writer.append(entry).has_value());
     }
 
-    auto result = space.loadJournalPersistence(state);
+    auto result = Access::loadJournalPersistence(space, state);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::MalformedInput);
 }
@@ -185,7 +185,7 @@ TEST_CASE("UndoableSpace loadJournalPersistence rejects entries outside root") {
         REQUIRE(writer.append(entry).has_value());
     }
 
-    auto result = space.loadJournalPersistence(state);
+    auto result = Access::loadJournalPersistence(space, state);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::InvalidPermissions);
 }
@@ -208,7 +208,7 @@ TEST_CASE("UndoableSpace loadJournalPersistence reports missing backend") {
         REQUIRE(writer.append(entry).has_value());
     }
 
-    auto result = space.loadJournalPersistence(state);
+    auto result = Access::loadJournalPersistence(space, state);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::UnknownError);
 }
@@ -220,7 +220,7 @@ TEST_CASE("UndoableSpace updateJournalDiskTelemetry zeros when disabled") {
     state.telemetry.diskBytes = 5;
     state.telemetry.diskEntries = 4;
 
-    space.updateJournalDiskTelemetry(state);
+    Access::updateJournalDiskTelemetry(space, state);
     CHECK(state.telemetry.diskBytes == 0);
     CHECK(state.telemetry.diskEntries == 0);
 }
@@ -230,13 +230,13 @@ TEST_CASE("UndoableSpace persistence helpers no-op when disabled") {
     UndoJournalRootState state;
     state.persistenceEnabled = false;
 
-    auto setup = space.ensureJournalPersistenceSetup(state);
+    auto setup = Access::ensureJournalPersistenceSetup(space, state);
     CHECK(setup.has_value());
 
-    auto load = space.loadJournalPersistence(state);
+    auto load = Access::loadJournalPersistence(space, state);
     CHECK(load.has_value());
 
-    auto compact = space.compactJournalPersistence(state, false);
+    auto compact = Access::compactJournalPersistence(space, state, false);
     CHECK(compact.has_value());
 }
 
@@ -248,21 +248,21 @@ TEST_CASE("UndoableSpace persistence root helpers honor env override") {
     auto envRoot = std::filesystem::temp_directory_path() / ("history_env_root_" + suffix);
     REQUIRE(envGuard.set(envRoot.string()));
 
-    CHECK(space.defaultPersistenceRoot() == (envRoot / "history"));
+    CHECK(Access::defaultPersistenceRoot(space) == (envRoot / "history"));
 
     auto explicitRoot = std::filesystem::temp_directory_path() / ("history_explicit_root_" + suffix);
     HistoryOptions opts;
     opts.persistenceRoot = explicitRoot.string();
-    CHECK(space.persistenceRootPath(opts) == explicitRoot);
+    CHECK(Access::persistenceRootPath(space, opts) == explicitRoot);
 }
 
 TEST_CASE("UndoableSpace encodeRootForPersistence replaces separators") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
 
-    CHECK(space.encodeRootForPersistence("") == "__root");
-    CHECK(space.encodeRootForPersistence("/") == "__root");
-    CHECK(space.encodeRootForPersistence("/doc") == "_doc");
-    CHECK(space.encodeRootForPersistence("/doc/child") == "_doc_child");
+    CHECK(Access::encodeRootForPersistence(space, "") == "__root");
+    CHECK(Access::encodeRootForPersistence(space, "/") == "__root");
+    CHECK(Access::encodeRootForPersistence(space, "/doc") == "_doc");
+    CHECK(Access::encodeRootForPersistence(space, "/doc/child") == "_doc_child");
 }
 
 TEST_CASE("UndoableSpace importHistorySavefile applies options and defaults ram cache") {
@@ -271,8 +271,8 @@ TEST_CASE("UndoableSpace importHistorySavefile applies options and defaults ram 
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     stateIt->second->options.ramCacheEntries = 0;
 
     UndoSavefile::Document document;
@@ -326,7 +326,7 @@ TEST_CASE("UndoableSpace importHistorySavefile reports missing backend on apply"
     auto savefile = makeTempSavefilePath("missing_backend");
     writeSavefile(savefile, document);
 
-    space.inner.reset();
+    Access::inner(space).reset();
     auto result = space.importHistorySavefile(ConcretePathStringView{"/doc"}, savefile, false);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::UnknownError);
@@ -339,8 +339,8 @@ TEST_CASE("UndoableSpace importHistorySavefile propagates persistence failures")
     opts.persistHistory = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     stateIt->second->persistenceEnabled = true;
 
     auto parentFile = makeTempSavefilePath("persist_parent");
@@ -376,8 +376,8 @@ TEST_CASE("UndoableSpace garbage collect compacts persistence on trim") {
     REQUIRE(space.insert("/doc/a", 1).errors.empty());
     REQUIRE(space.insert("/doc/b", 2).errors.empty());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     auto state = stateIt->second;
     REQUIRE(state);
 
@@ -406,8 +406,8 @@ TEST_CASE("UndoableSpace garbage collect updates persistence telemetry without t
 
     REQUIRE(space.insert("/doc/a", 1).errors.empty());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     auto state = stateIt->second;
     REQUIRE(state);
 

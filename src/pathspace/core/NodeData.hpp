@@ -6,6 +6,7 @@
 #include "task/Future.hpp"
 #include "task/IFutureAny.hpp"
 #include "PathSpaceBase.hpp"
+#include "core/TestAccess.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,8 @@ struct Executor;
 struct NodeDataTestHelper;
 
 struct NodeData {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     NodeData() = default;
     // The serialized byte buffer allocates from `resource` (non-null, must outlive the NodeData).
     explicit NodeData(std::pmr::memory_resource* resource) : data(resource) {}

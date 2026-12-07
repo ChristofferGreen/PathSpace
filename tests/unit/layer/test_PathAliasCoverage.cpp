@@ -1,6 +1,4 @@
-#define protected public
 #include "layer/PathAlias.hpp"
-#undef protected
 #include "PathSpace.hpp"
 #include "path/Iterator.hpp"
 #include "type/InputMetadataT.hpp"
@@ -12,6 +10,7 @@
 #include <vector>
 #include "core/PathSpaceContext.hpp"
 #include "core/NotificationSink.hpp"
+#include "core/TestAccess.hpp"
 
 #include <atomic>
 #include <algorithm>
@@ -19,6 +18,26 @@
 #include <thread>
 
 using namespace SP;
+
+namespace {
+struct PathAliasCoveragePrivatesTag;
+using Access = SP::Testing::PrivateAccess<PathAliasCoveragePrivatesTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathAliasCoveragePrivatesTag> {
+    static auto mapVisitRoot(PathAlias const& alias, std::string const& path) -> std::string {
+        return alias.mapVisitRoot(path);
+    }
+    static auto stripTargetPrefix(PathAlias const& alias, std::string const& upstreamPath) -> std::string {
+        return alias.stripTargetPrefix(upstreamPath);
+    }
+    static auto listChildrenCanonical(PathAlias const& alias, std::string_view canonicalPath)
+        -> std::vector<std::string> {
+        return alias.listChildrenCanonical(canonicalPath);
+    }
+    static auto rootNode(PathAlias& alias) -> Node* { return alias.getRootNode(); }
+};
 
 TEST_SUITE("layer.path_alias.coverage") {
 TEST_CASE("PathAlias rewrites inserts and reads via target prefix") {
@@ -314,18 +333,18 @@ TEST_CASE("PathAlias mapping helpers handle root and prefix boundaries") {
     auto upstream = std::make_shared<PathSpace>();
     PathAlias alias{upstream, "/root"};
 
-    CHECK(alias.mapVisitRoot("") == "/root");
-    CHECK(alias.mapVisitRoot("/") == "/root");
-    CHECK(alias.mapVisitRoot("/child") == "/root/child");
+    CHECK(Access::mapVisitRoot(alias, "") == "/root");
+    CHECK(Access::mapVisitRoot(alias, "/") == "/root");
+    CHECK(Access::mapVisitRoot(alias, "/child") == "/root/child");
 
-    CHECK(alias.stripTargetPrefix("/root") == "/");
-    CHECK(alias.stripTargetPrefix("/root/child") == "/child");
+    CHECK(Access::stripTargetPrefix(alias, "/root") == "/");
+    CHECK(Access::stripTargetPrefix(alias, "/root/child") == "/child");
 
     alias.setTargetPrefix("/");
-    CHECK(alias.mapVisitRoot("") == "/");
-    CHECK(alias.mapVisitRoot("/") == "/");
-    CHECK(alias.mapVisitRoot("/child") == "/child");
-    CHECK(alias.stripTargetPrefix("/any") == "/any");
+    CHECK(Access::mapVisitRoot(alias, "") == "/");
+    CHECK(Access::mapVisitRoot(alias, "/") == "/");
+    CHECK(Access::mapVisitRoot(alias, "/child") == "/child");
+    CHECK(Access::stripTargetPrefix(alias, "/any") == "/any");
 }
 
 TEST_CASE("PathAlias helper paths ignore non-delimited prefix matches") {
@@ -333,15 +352,15 @@ TEST_CASE("PathAlias helper paths ignore non-delimited prefix matches") {
     PathAlias alias{upstream, "/root"};
 
     // "/rootchild" is a sibling of "/root", not below it, so it is passed through unchanged.
-    CHECK(alias.stripTargetPrefix("/rootchild") == "/rootchild");
-    CHECK(alias.stripTargetPrefix("/other") == "/other");
+    CHECK(Access::stripTargetPrefix(alias, "/rootchild") == "/rootchild");
+    CHECK(Access::stripTargetPrefix(alias, "/other") == "/other");
 }
 
 TEST_CASE("PathAlias listChildrenCanonical maps empty tails to prefix") {
     auto upstream = std::make_shared<PathSpace>();
     PathAlias alias{upstream, "/root"};
 
-    auto children = alias.listChildrenCanonical("");
+    auto children = Access::listChildrenCanonical(alias, "");
     CHECK(children.empty());
 }
 
@@ -350,17 +369,17 @@ TEST_CASE("PathAlias getRootNode forwards and handles null upstream") {
     PathAlias alias{upstream, "/root"};
 
     upstream->insert("/root/node", 1);
-    CHECK(alias.getRootNode() != nullptr);
+    CHECK(Access::rootNode(alias) != nullptr);
 
     PathAlias missing{std::shared_ptr<PathSpaceBase>{}, "/missing"};
-    CHECK(missing.getRootNode() == nullptr);
+    CHECK(Access::rootNode(missing) == nullptr);
 }
 
 TEST_CASE("PathAlias listChildrenCanonical returns empty for invalid mapped paths") {
     auto upstream = std::make_shared<PathSpace>();
     PathAlias alias{upstream, "/bad/.."};
 
-    auto children = alias.listChildrenCanonical("/child");
+    auto children = Access::listChildrenCanonical(alias, "/child");
     CHECK(children.empty());
 }
 }

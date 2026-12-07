@@ -1,8 +1,6 @@
 #include "third_party/doctest.h"
 
-#define private public
 #include "core/Leaf.hpp"
-#undef private
 
 #include "core/InsertReturn.hpp"
 #include "core/NodeData.hpp"
@@ -21,6 +19,22 @@
 #include <string>
 
 using namespace SP;
+
+namespace {
+struct LeafCoverageTag;
+using Access = SP::Testing::PrivateAccess<LeafCoverageTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<LeafCoverageTag> {
+    static auto ensureNodeData(Node& node, InputData const& inputData, InsertReturn& ret) -> NodeData* {
+        return Leaf::ensureNodeData(node, inputData, ret);
+    }
+
+    static auto mergeInsertReturn(InsertReturn& into, InsertReturn const& from) -> void {
+        Leaf::mergeInsertReturn(into, from);
+    }
+};
 
 namespace {
 enum class MigrationFailureMode {
@@ -388,7 +402,7 @@ TEST_CASE("Leaf mergeInsertReturn aggregates retargets and errors") {
     from.retargets.push_back(InsertReturn::RetargetRequest{nullptr, "/mount"});
     from.errors.emplace_back(Error{Error::Code::InvalidPath, "bad"});
 
-    Leaf::mergeInsertReturn(into, from);
+    Access::mergeInsertReturn(into, from);
 
     CHECK(into.nbrValuesInserted == 2);
     CHECK(into.nbrSpacesInserted == 1);
@@ -742,7 +756,7 @@ TEST_CASE("Leaf ensureNodeData reports pod migration take failures") {
     leaf.rootNode().podPayload = std::make_shared<FailingPodPayload>(MigrationFailureMode::TakeError);
 
     int value = 5;
-    auto* data = Leaf::ensureNodeData(leaf.rootNode(), InputData{value}, ret);
+    auto* data = Access::ensureNodeData(leaf.rootNode(), InputData{value}, ret);
     CHECK(data == nullptr);
     REQUIRE_FALSE(ret.errors.empty());
     CHECK(ret.errors.front().code == Error::Code::UnknownError);
@@ -755,7 +769,7 @@ TEST_CASE("Leaf ensureNodeData reports pod migration serialization failures") {
     leaf.rootNode().podPayload = std::make_shared<FailingPodPayload>(MigrationFailureMode::SerializeError);
 
     int value = 6;
-    auto* data = Leaf::ensureNodeData(leaf.rootNode(), InputData{value}, ret);
+    auto* data = Access::ensureNodeData(leaf.rootNode(), InputData{value}, ret);
     CHECK(data == nullptr);
     REQUIRE_FALSE(ret.errors.empty());
     CHECK(ret.errors.front().code == Error::Code::SerializationFunctionMissing);

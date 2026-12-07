@@ -1,13 +1,13 @@
-#define private public
 #include "core/WaitMap.hpp"
-#undef private
 
 #include "third_party/doctest.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -27,7 +27,20 @@ struct WaitMapEnvBootstrap {
 };
 
 WaitMapEnvBootstrap waitMapEnvBootstrap;
+
+struct WaitMapTestTag;
+using Access = SP::Testing::PrivateAccess<WaitMapTestTag>;
 } // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<WaitMapTestTag> {
+    static auto counted(WaitMap::Guard const& guard) -> bool { return guard.counted; }
+    static auto versionInitialized(WaitMap::Guard& guard) -> bool& { return guard.versionInitialized; }
+    static auto registryMutex(WaitMap& waitMap) -> std::timed_mutex& { return waitMap.registryMutex; }
+    static auto activeWaiterCount(WaitMap const& waitMap) -> std::size_t {
+        return waitMap.activeWaiterCount.load(std::memory_order_acquire);
+    }
+};
 
 TEST_SUITE("core.wait_map") {
 TEST_CASE("notify and clear are safe when no waiters are registered") {
@@ -66,14 +79,14 @@ TEST_CASE("Guard initializes version and counts lazily") {
     WaitMap waitMap;
     WaitMap::Guard guard(waitMap, "/lazy", 0, false);
 
-    CHECK_FALSE(guard.counted);
-    CHECK(guard.versionInitialized);
+    CHECK_FALSE(Access::counted(guard));
+    CHECK(Access::versionInitialized(guard));
 
-    guard.versionInitialized = false;
+    Access::versionInitialized(guard) = false;
     auto status = guard.wait_until(std::chrono::system_clock::now() + 5ms);
     CHECK(status == std::cv_status::timeout);
-    CHECK(guard.versionInitialized);
-    CHECK(guard.counted);
+    CHECK(Access::versionInitialized(guard));
+    CHECK(Access::counted(guard));
 }
 
 TEST_CASE("notify waits for registry lock when busy") {
@@ -82,7 +95,7 @@ TEST_CASE("notify waits for registry lock when busy") {
 
     std::atomic<bool> started{false};
     std::atomic<bool> finished{false};
-    std::unique_lock<std::timed_mutex> hold(waitMap.registryMutex);
+    std::unique_lock<std::timed_mutex> hold(Access::registryMutex(waitMap));
 
     std::thread notifier([&] {
         started.store(true, std::memory_order_release);
@@ -212,12 +225,12 @@ TEST_CASE("predicate wait_until returns false on timeout") {
 
 TEST_CASE("guard destructor leaves counts unchanged when never waited") {
     WaitMap waitMap;
-    CHECK(waitMap.activeWaiterCount.load(std::memory_order_acquire) == 0);
+    CHECK(Access::activeWaiterCount(waitMap) == 0);
     {
         WaitMap::Guard guard(waitMap, "/never/waited", 0, false);
-        CHECK(waitMap.activeWaiterCount.load(std::memory_order_acquire) == 0);
+        CHECK(Access::activeWaiterCount(waitMap) == 0);
     }
-    CHECK(waitMap.activeWaiterCount.load(std::memory_order_acquire) == 0);
+    CHECK(Access::activeWaiterCount(waitMap) == 0);
 }
 
 TEST_CASE("Guard move constructor preserves wait entry and counts") {
@@ -343,7 +356,7 @@ TEST_CASE("notifyAll wakes all registered waiters") {
     // Ensure all waiters have entered wait_until before notifying.
     bool allWaiting = false;
     for (int i = 0; i < 100 && !allWaiting; ++i) {
-        allWaiting = waitMap.activeWaiterCount.load(std::memory_order_acquire) == states.size();
+        allWaiting = Access::activeWaiterCount(waitMap) == states.size();
         if (!allWaiting) {
             std::this_thread::sleep_for(2ms);
         }

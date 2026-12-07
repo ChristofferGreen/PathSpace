@@ -1,6 +1,8 @@
 #include "path/validation.hpp"
 #include "third_party/doctest.h"
 
+#include <string>
+
 using namespace SP;
 
 TEST_SUITE("path.validation") {

@@ -1,6 +1,4 @@
-#define private public
 #include "history/UndoableSpace.hpp"
-#undef private
 
 #include "PathSpace.hpp"
 #include "history/UndoJournalPersistence.hpp"
@@ -16,6 +14,20 @@
 
 using namespace SP;
 using namespace SP::History;
+
+namespace {
+struct UndoableSpaceStateMachineTag;
+using Access = SP::Testing::PrivateAccess<UndoableSpaceStateMachineTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<UndoableSpaceStateMachineTag> {
+    static auto findJournalRoot(UndoableSpace const& space, ConcretePathStringView root)
+        -> std::shared_ptr<UndoJournalRootState> {
+        return space.findJournalRoot(root);
+    }
+    static auto journalEntries(UndoJournal::JournalState& journal) -> auto& { return journal.entries; }
+};
 
 namespace {
 
@@ -93,7 +105,7 @@ TEST_CASE("a take that cannot be journaled still closes its transaction") {
     auto taken = space.take<int>("/doc/value");
     CHECK_FALSE(taken.has_value());
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
     {
         std::scoped_lock lock(state->mutex);
@@ -116,7 +128,7 @@ TEST_CASE("a HistoryTransaction dropped without commit releases the root") {
         // Scope exit without commit(): an early return or an exception in caller code.
     }
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
     {
         std::scoped_lock lock(state->mutex);
@@ -136,7 +148,7 @@ TEST_CASE("moving a HistoryTransaction keeps exactly one owner of the open trans
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, journalOptions()).has_value());
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
 
     auto first = space.beginTransaction(ConcretePathStringView{"/doc"});
@@ -160,13 +172,13 @@ TEST_CASE("a failed undo step leaves the journal cursor where the tree is") {
     REQUIRE(space.insert("/doc/a", std::string{"alpha"}).errors.empty());
     REQUIRE(space.insert("/doc/a", std::string{"beta"}).errors.empty());
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
     REQUIRE(state->journal.cursor() == 2);
 
     // Corrupt the inverse payload of the newest entry so the undo step cannot be applied.
-    auto goodInverse = state->journal.entries.back().inverseValue;
-    state->journal.entries.back().inverseValue.bytes = {std::byte{0xFF}, std::byte{0xFF}};
+    auto goodInverse = Access::journalEntries(state->journal).back().inverseValue;
+    Access::journalEntries(state->journal).back().inverseValue.bytes = {std::byte{0xFF}, std::byte{0xFF}};
 
     auto failed = space.undo(ConcretePathStringView{"/doc"});
     REQUIRE_FALSE(failed.has_value());
@@ -177,7 +189,7 @@ TEST_CASE("a failed undo step leaves the journal cursor where the tree is") {
     CHECK(stats->counts.redo == 0);
 
     // Once the entry is usable again the same undo must still be available and revert the tree.
-    state->journal.entries.back().inverseValue = goodInverse;
+    Access::journalEntries(state->journal).back().inverseValue = goodInverse;
     REQUIRE(space.undo(ConcretePathStringView{"/doc"}).has_value());
     CHECK(state->journal.cursor() == 1);
     auto first = space.take<std::string>("/doc/a");
@@ -192,18 +204,18 @@ TEST_CASE("a failed redo step leaves the journal cursor where the tree is") {
     REQUIRE(space.insert("/doc/a", std::string{"alpha"}).errors.empty());
     REQUIRE(space.undo(ConcretePathStringView{"/doc"}).has_value());
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
     REQUIRE(state->journal.cursor() == 0);
 
-    auto goodValue = state->journal.entries.back().value;
-    state->journal.entries.back().value.bytes = {std::byte{0xFF}};
+    auto goodValue = Access::journalEntries(state->journal).back().value;
+    Access::journalEntries(state->journal).back().value.bytes = {std::byte{0xFF}};
 
     auto failed = space.redo(ConcretePathStringView{"/doc"});
     REQUIRE_FALSE(failed.has_value());
     CHECK(state->journal.cursor() == 0);
 
-    state->journal.entries.back().value = goodValue;
+    Access::journalEntries(state->journal).back().value = goodValue;
     REQUIRE(space.redo(ConcretePathStringView{"/doc"}).has_value());
     CHECK(state->journal.cursor() == 1);
     auto value = space.read<std::string>("/doc/a");
@@ -218,12 +230,12 @@ TEST_CASE("a multi-step undo that fails midway reports the steps it applied thro
     REQUIRE(space.insert("/doc/b", 2).errors.empty());
     REQUIRE(space.insert("/doc/c", 3).errors.empty());
 
-    auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+    auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
     REQUIRE(state);
     // Entry for /doc/a has no inverse payload (the node did not exist); make it claim one it
     // cannot decode so the third undo step fails.
-    state->journal.entries.front().inverseValue.present = true;
-    state->journal.entries.front().inverseValue.bytes   = {std::byte{0xFF}};
+    Access::journalEntries(state->journal).front().inverseValue.present = true;
+    Access::journalEntries(state->journal).front().inverseValue.bytes   = {std::byte{0xFF}};
 
     auto failed = space.undo(ConcretePathStringView{"/doc"}, 3);
     REQUIRE_FALSE(failed.has_value());
@@ -247,7 +259,7 @@ TEST_CASE("a new edit after undo drops the discarded redo tail from the persiste
         REQUIRE(space.insert("/doc/y", 2).errors.empty());
 
         CHECK_FALSE(space.read<int>("/doc/x").has_value());
-        auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+        auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
         REQUIRE(state);
         CHECK(state->journal.size() == 1);
         journalPath = state->journalPath;
@@ -283,7 +295,7 @@ TEST_CASE("retention trims are applied to the persisted journal") {
         for (int i = 0; i < 6; ++i) {
             REQUIRE(space.insert("/doc/v" + std::to_string(i), i).errors.empty());
         }
-        auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+        auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
         REQUIRE(state);
         REQUIRE(state->journal.size() == 2);
         journalPath = state->journalPath;
@@ -362,7 +374,7 @@ TEST_CASE("edits made after a savefile import reach the persisted journal") {
         REQUIRE(space.importHistorySavefile(ConcretePathStringView{"/doc"}, savefile).has_value());
         REQUIRE(space.insert("/doc/b", 2).errors.empty());
 
-        auto state = space.findJournalRoot(ConcretePathStringView{"/doc"});
+        auto state = Access::findJournalRoot(space, ConcretePathStringView{"/doc"});
         REQUIRE(state);
         REQUIRE(state->journal.size() == 2);
         journalPath = state->journalPath;

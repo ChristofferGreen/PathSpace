@@ -41,11 +41,11 @@ TEST_CASE("UndoableSpace records and reorders unsupported payload telemetry") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     UndoJournalRootState state;
 
-    space.recordJournalUnsupportedPayloadLocked(state, "/a", "reason");
-    space.recordJournalUnsupportedPayloadLocked(state, "/b", "reason2");
+    Access::recordJournalUnsupportedPayloadLocked(space, state, "/a", "reason");
+    Access::recordJournalUnsupportedPayloadLocked(space, state, "/b", "reason2");
     REQUIRE(state.telemetry.unsupportedLog.size() == 2);
 
-    space.recordJournalUnsupportedPayloadLocked(state, "/a", "reason");
+    Access::recordJournalUnsupportedPayloadLocked(space, state, "/a", "reason");
     REQUIRE(state.telemetry.unsupportedLog.size() == 2);
     CHECK(state.telemetry.unsupportedLog.back().path == "/a");
     CHECK(state.telemetry.unsupportedLog.back().reason == "reason");
@@ -57,7 +57,7 @@ TEST_CASE("UndoableSpace trims unsupported payload telemetry log") {
     UndoJournalRootState state;
 
     for (std::size_t i = 0; i <= UndoUtilsAlias::MaxUnsupportedLogEntries; ++i) {
-        space.recordJournalUnsupportedPayloadLocked(state,
+        Access::recordJournalUnsupportedPayloadLocked(space, state,
                                               "/path/" + std::to_string(i),
                                               "reason");
     }
@@ -86,55 +86,55 @@ TEST_CASE("UndoableSpace readHistoryStatsValue handles last operation and unsupp
 
     std::string opType;
     InputMetadata metaStr{InputMetadataT<std::string>{}};
-    auto err = space.readHistoryStatsValue(stats,
-                                           std::optional<std::size_t>{5},
-                                           std::string(UndoPaths::HistoryLastOperationType),
-                                           metaStr,
-                                           &opType);
+    auto err = Access::readHistoryStatsValue(space, stats,
+                                             std::optional<std::size_t>{5},
+                                             std::string(UndoPaths::HistoryLastOperationType),
+                                             metaStr,
+                                             &opType);
     CHECK_FALSE(err.has_value());
     CHECK(opType == "insert");
 
     std::string recPath;
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{5},
-                                      std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "0",
-                                      metaStr,
-                                      &recPath);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{5},
+                                        std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "0",
+                                        metaStr,
+                                        &recPath);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::NoObjectFound);
 
     std::size_t totalCount = 0;
     InputMetadata metaSize{InputMetadataT<std::size_t>{}};
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{5},
-                                      std::string(UndoPaths::HistoryUnsupportedTotalCount),
-                                      metaSize,
-                                      &totalCount);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{5},
+                                        std::string(UndoPaths::HistoryUnsupportedTotalCount),
+                                        metaSize,
+                                        &totalCount);
     CHECK_FALSE(err.has_value());
     CHECK(totalCount == 1);
 
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{5},
-                                      std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "1/path",
-                                      metaStr,
-                                      &recPath);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{5},
+                                        std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "1/path",
+                                        metaStr,
+                                        &recPath);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::NoObjectFound);
 
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{5},
-                                      std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "bad/path",
-                                      metaStr,
-                                      &recPath);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{5},
+                                        std::string(UndoPaths::HistoryUnsupportedRecentPrefix) + "bad/path",
+                                        metaStr,
+                                        &recPath);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::NoObjectFound);
 
     std::size_t head = 0;
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{},
-                                      std::string(UndoPaths::HistoryHeadGeneration),
-                                      metaSize,
-                                      &head);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{},
+                                        std::string(UndoPaths::HistoryHeadGeneration),
+                                        metaSize,
+                                        &head);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::NoObjectFound);
 }
@@ -146,29 +146,29 @@ TEST_CASE("UndoableSpace readHistoryStatsValue validates metadata and pointers")
 
     std::size_t undoCount = 0;
     InputMetadata metaSize{InputMetadataT<std::size_t>{}};
-    auto err = space.readHistoryStatsValue(stats,
-                                           std::optional<std::size_t>{0},
-                                           std::string(UndoPaths::HistoryStatsUndoCount),
-                                           metaSize,
-                                           &undoCount);
+    auto err = Access::readHistoryStatsValue(space, stats,
+                                             std::optional<std::size_t>{0},
+                                             std::string(UndoPaths::HistoryStatsUndoCount),
+                                             metaSize,
+                                             &undoCount);
     CHECK_FALSE(err.has_value());
     CHECK(undoCount == 4);
 
     std::string wrong;
     InputMetadata metaStr{InputMetadataT<std::string>{}};
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{0},
-                                      std::string(UndoPaths::HistoryStatsUndoCount),
-                                      metaStr,
-                                      &wrong);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{0},
+                                        std::string(UndoPaths::HistoryStatsUndoCount),
+                                        metaStr,
+                                        &wrong);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::InvalidType);
 
-    err = space.readHistoryStatsValue(stats,
-                                      std::optional<std::size_t>{0},
-                                      std::string(UndoPaths::HistoryStatsUndoCount),
-                                      metaSize,
-                                      nullptr);
+    err = Access::readHistoryStatsValue(space, stats,
+                                        std::optional<std::size_t>{0},
+                                        std::string(UndoPaths::HistoryStatsUndoCount),
+                                        metaSize,
+                                        nullptr);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::MalformedInput);
 }
@@ -179,11 +179,11 @@ TEST_CASE("UndoableSpace readHistoryStatsValue reports missing last operation") 
 
     std::string opType;
     InputMetadata metaStr{InputMetadataT<std::string>{}};
-    auto err = space.readHistoryStatsValue(stats,
-                                           std::optional<std::size_t>{0},
-                                           std::string(UndoPaths::HistoryLastOperationType),
-                                           metaStr,
-                                           &opType);
+    auto err = Access::readHistoryStatsValue(space, stats,
+                                             std::optional<std::size_t>{0},
+                                             std::string(UndoPaths::HistoryLastOperationType),
+                                             metaStr,
+                                             &opType);
     REQUIRE(err.has_value());
     CHECK(err->code == Error::Code::NoObjectFound);
 }
@@ -192,7 +192,7 @@ TEST_CASE("UndoableSpace readDiagnosticsHistoryValue reports missing state and n
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     InputMetadata metaU64{InputMetadataT<std::uint64_t>{}};
 
-    UndoableSpace::MatchedJournalRoot missing{
+    Access::MatchedJournalRoot missing{
         std::shared_ptr<UndoJournalRootState>{},
         "",
         "",
@@ -200,7 +200,7 @@ TEST_CASE("UndoableSpace readDiagnosticsHistoryValue reports missing state and n
         false};
 
     std::uint64_t value = 0;
-    auto missingErr = space.readDiagnosticsHistoryValue(
+    auto missingErr = Access::readDiagnosticsHistoryValue(space,
         missing,
         std::string(UndoPaths::HistoryDiagnosticsHeadSequence),
         metaU64,
@@ -211,17 +211,17 @@ TEST_CASE("UndoableSpace readDiagnosticsHistoryValue reports missing state and n
     HistoryOptions opts;
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
 
-    UndoableSpace::MatchedJournalRoot withState{
+    Access::MatchedJournalRoot withState{
         stateIt->second,
         "/doc",
         std::string(UndoPaths::HistoryDiagnosticsHeadSequence),
         true,
         false};
 
-    auto nullOut = space.readDiagnosticsHistoryValue(
+    auto nullOut = Access::readDiagnosticsHistoryValue(space,
         withState,
         std::string(UndoPaths::HistoryDiagnosticsHeadSequence),
         metaU64,
@@ -234,7 +234,7 @@ TEST_CASE("UndoableSpace readJournalHistoryValue reports missing state") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     InputMetadata metaSize{InputMetadataT<std::size_t>{}};
 
-    UndoableSpace::MatchedJournalRoot missing{
+    Access::MatchedJournalRoot missing{
         std::shared_ptr<UndoJournalRootState>{},
         "",
         "",
@@ -242,7 +242,7 @@ TEST_CASE("UndoableSpace readJournalHistoryValue reports missing state") {
         false};
 
     std::size_t value = 0;
-    auto err = space.readJournalHistoryValue(
+    auto err = Access::readJournalHistoryValue(space,
         missing,
         std::string(UndoPaths::HistoryStatsUndoCount),
         metaSize,
@@ -304,9 +304,9 @@ TEST_CASE("UndoableSpace history stats surface unsupported recent records") {
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
-    space.recordJournalUnsupportedPayloadLocked(*stateIt->second, "/doc/bad", "unsupported");
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
+    Access::recordJournalUnsupportedPayloadLocked(space, *stateIt->second, "/doc/bad", "unsupported");
 
     auto path = space.read<std::string>("/doc/_history/unsupported/recent/0/path");
     REQUIRE(path.has_value());
@@ -354,8 +354,8 @@ TEST_CASE("UndoableSpace insert logs unsupported errors and trims history log") 
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     REQUIRE(stateIt->second);
     auto state = stateIt->second;
 
@@ -386,8 +386,8 @@ TEST_CASE("UndoableSpace insert skips unsupported errors without messages") {
     opts.useMutationJournal = true;
     REQUIRE(space.enableHistory(ConcretePathStringView{"/doc"}, opts).has_value());
 
-    auto stateIt = space.journalRoots.find("/doc");
-    REQUIRE(stateIt != space.journalRoots.end());
+    auto stateIt = Access::journalRoots(space).find("/doc");
+    REQUIRE(stateIt != Access::journalRoots(space).end());
     REQUIRE(stateIt->second);
     auto state = stateIt->second;
 

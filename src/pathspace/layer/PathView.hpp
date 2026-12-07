@@ -1,5 +1,6 @@
 #pragma once
 #include "PathSpace.hpp"
+#include "core/TestAccess.hpp"
 
 #include <optional>
 #include <utility>
@@ -13,6 +14,8 @@ struct Permission {
 };
 
 struct PathView : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     PathView(std::shared_ptr<PathSpaceBase> const& space, std::function<Permission(Iterator const&)> permission, std::string root = "")
         : root(std::move(root)), permission(std::move(permission)), space(space) {}
     auto in(Iterator const& path, InputData const& data) -> InsertReturn override;

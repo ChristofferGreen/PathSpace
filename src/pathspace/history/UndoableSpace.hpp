@@ -6,6 +6,7 @@
 #include "history/UndoJournalState.hpp"
 #include "history/UndoableSpaceState.hpp"
 #include "path/ConcretePath.hpp"
+#include "core/TestAccess.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -106,6 +107,8 @@ struct TrimStats {
 using TrimPredicate = std::function<bool(std::size_t generationIndex)>;
 
 class UndoableSpace : public PathSpaceBase {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 private:
 
     class JournalTransactionGuard {

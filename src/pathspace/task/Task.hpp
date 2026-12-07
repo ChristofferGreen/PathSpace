@@ -5,6 +5,7 @@
 #include "type/InputData.hpp"
 #include "core/NotificationSink.hpp"
 #include "task/Executor.hpp"
+#include "core/TestAccess.hpp"
 
 #include <any>
 #include <cassert>
@@ -18,6 +19,8 @@ namespace SP {
 class PathSpaceBase;
 
 struct Task {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
     template <typename FunctionType>
     static auto Create(FunctionType&& fun) -> std::shared_ptr<Task> {
         auto task      = std::shared_ptr<Task>(new Task{});

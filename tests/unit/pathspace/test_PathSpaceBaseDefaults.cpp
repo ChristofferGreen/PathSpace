@@ -1,18 +1,46 @@
 #include "third_party/doctest.h"
 
-#define private public
 #include <pathspace/PathSpaceBase.hpp>
-#undef private
 
 #include <array>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include "core/Node.hpp"
 #include "core/PathSpaceContext.hpp"
 #include "type/InputMetadataT.hpp"
 
 using namespace SP;
+
+namespace {
+struct PathSpaceBaseDefaultsTag;
+using Access = SP::Testing::PrivateAccess<PathSpaceBaseDefaultsTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<PathSpaceBaseDefaultsTag> {
+    static auto spanPackConst(PathSpaceBase const&         space,
+                              std::span<const std::string> paths,
+                              InputMetadata const&         metadata,
+                              Out const&                   options,
+                              SpanPackConstCallback const& fn) -> Expected<void> {
+        return space.spanPackConst(paths, metadata, options, fn);
+    }
+
+    static auto spanPackMut(PathSpaceBase const&         space,
+                            std::span<const std::string> paths,
+                            InputMetadata const&         metadata,
+                            Out const&                   options,
+                            SpanPackMutCallback const&   fn) -> Expected<void> {
+        return space.spanPackMut(paths, metadata, options, fn);
+    }
+
+    static auto makeValueHandle(PathSpaceBase const& space, Node const& node, std::string path, bool includeValues)
+        -> ValueHandle {
+        return space.makeValueHandle(node, std::move(path), includeValues);
+    }
+};
 
 namespace {
 
@@ -28,12 +56,12 @@ public:
     auto callSpanPackConst(std::span<const std::string> paths,
                            InputMetadata const& metadata,
                            Out const& options) const -> Expected<void> {
-        return spanPackConst(paths, metadata, options, [](std::span<RawConstSpan const>) { return std::nullopt; });
+        return Access::spanPackConst(*this, paths, metadata, options, [](std::span<RawConstSpan const>) { return std::nullopt; });
     }
     auto callSpanPackMut(std::span<const std::string> paths,
                          InputMetadata const& metadata,
                          Out const& options) const -> Expected<void> {
-        return spanPackMut(paths, metadata, options, [](std::span<RawMutSpan const>) {
+        return Access::spanPackMut(*this, paths, metadata, options, [](std::span<RawMutSpan const>) {
             return SpanPackResult{.error = std::nullopt, .shouldPop = false};
         });
     }
@@ -112,7 +140,7 @@ TEST_CASE("ValueHandle snapshot returns empty data for bare nodes") {
     BaseStub stub;
     Node     node;
 
-    auto handle = stub.makeValueHandle(node, "/bare", true);
+    auto handle = Access::makeValueHandle(stub, node, "/bare", true);
     auto snap = handle.snapshot();
     REQUIRE(snap);
     CHECK(snap->queueDepth == 0);
@@ -282,21 +310,23 @@ TEST_CASE("PathSpaceBase span pack defaults report NotSupported") {
     std::array<std::string, 1> paths{"/alpha"};
     Out options;
 
-    auto constResult = stub.spanPackConst(std::span<const std::string>(paths.data(), paths.size()),
-                                          meta,
-                                          options,
-                                          [](std::span<RawConstSpan const>) -> std::optional<Error> {
-                                              return std::nullopt;
-                                          });
+    auto constResult = Access::spanPackConst(stub,
+                                             std::span<const std::string>(paths.data(), paths.size()),
+                                             meta,
+                                             options,
+                                             [](std::span<RawConstSpan const>) -> std::optional<Error> {
+                                                 return std::nullopt;
+                                             });
     CHECK_FALSE(constResult.has_value());
     CHECK(constResult.error().code == Error::Code::NotSupported);
 
-    auto mutResult = stub.spanPackMut(std::span<const std::string>(paths.data(), paths.size()),
-                                      meta,
-                                      options,
-                                      [](std::span<RawMutSpan const>) -> SpanPackResult {
-                                          return SpanPackResult{.error = std::nullopt, .shouldPop = false};
-                                      });
+    auto mutResult = Access::spanPackMut(stub,
+                                         std::span<const std::string>(paths.data(), paths.size()),
+                                         meta,
+                                         options,
+                                         [](std::span<RawMutSpan const>) -> SpanPackResult {
+                                             return SpanPackResult{.error = std::nullopt, .shouldPop = false};
+                                         });
     CHECK_FALSE(mutResult.has_value());
     CHECK(mutResult.error().code == Error::Code::NotSupported);
 }
@@ -305,7 +335,8 @@ TEST_CASE("PathSpaceBase span-pack defaults report NotSupported") {
     BaseStub stub;
 
     std::array<std::string, 1> paths{"/a"};
-    auto constResult = stub.spanPackConst(
+    auto constResult = Access::spanPackConst(
+        stub,
         std::span<const std::string>(paths),
         InputMetadata{},
         Out{},
@@ -313,7 +344,8 @@ TEST_CASE("PathSpaceBase span-pack defaults report NotSupported") {
     CHECK_FALSE(constResult);
     CHECK(constResult.error().code == Error::Code::NotSupported);
 
-    auto mutResult = stub.spanPackMut(
+    auto mutResult = Access::spanPackMut(
+        stub,
         std::span<const std::string>(paths),
         InputMetadata{},
         Out{},

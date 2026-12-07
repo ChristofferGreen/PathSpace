@@ -151,8 +151,9 @@ add_executable(PathSpaceTests ${PATHSPACE_CORE_TEST_SOURCES})
 # Shared test helpers (PathSpaceTestHelper.hpp) live in tests/unit.
 target_include_directories(PathSpaceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit)
 pathspace_enable_warnings(PathSpaceTests)
-# Some tests deliberately use `#define private public` and self-assignment/self-move.
-target_compile_options(PathSpaceTests PRIVATE -Wno-keyword-macro -Wno-self-assign-overloaded -Wno-self-move)
+# Some tests deliberately exercise self-assignment/self-move. Tests reach private
+# state only through SP::Testing::PrivateAccess (src/pathspace/core/TestAccess.hpp).
+target_compile_options(PathSpaceTests PRIVATE -Wno-self-assign-overloaded -Wno-self-move)
 
 # Opt-in debug logging for tests
 option(PATHSPACE_ENABLE_LOG_DEBUG "Enable SP_LOG_DEBUG logging" OFF)

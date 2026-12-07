@@ -3,6 +3,7 @@
 #include "history/UndoJournalEntry.hpp"
 
 #include "core/Error.hpp"
+#include "core/TestAccess.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -14,6 +15,8 @@ inline constexpr std::uint32_t JournalFileMagic   = 0x50534A46; // 'PSJF'
 inline constexpr std::uint16_t JournalFileVersion = 1;
 
 class JournalFileWriter {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     explicit JournalFileWriter(std::filesystem::path path);
     ~JournalFileWriter();

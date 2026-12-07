@@ -5,6 +5,7 @@
 #include "core/NodeData.hpp"
 #include "core/Out.hpp"
 #include "task/IFutureAny.hpp"
+#include "core/TestAccess.hpp"
 #include <atomic>
 #include <memory_resource>
 #include <string_view>
@@ -36,6 +37,8 @@ class UndoableSpace;
 }
 
 class Leaf {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     // The tree below the root allocates from `resource` (non-null; must outlive the Leaf).
     explicit Leaf(std::pmr::memory_resource* resource = std::pmr::get_default_resource()) : root(resource) {}

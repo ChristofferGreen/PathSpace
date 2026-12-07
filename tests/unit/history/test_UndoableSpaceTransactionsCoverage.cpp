@@ -1,6 +1,4 @@
-#define private public
 #include "history/UndoableSpace.hpp"
-#undef private
 
 #include "PathSpace.hpp"
 #include "core/NodeData.hpp"
@@ -16,11 +14,63 @@
 using namespace SP;
 using namespace SP::History;
 
+namespace {
+struct UndoableSpaceTransactionsCoverageTag;
+using Access = SP::Testing::PrivateAccess<UndoableSpaceTransactionsCoverageTag>;
+} // namespace
+
+template <>
+struct SP::Testing::PrivateAccess<UndoableSpaceTransactionsCoverageTag> {
+    using HistoryTransaction      = UndoableSpace::HistoryTransaction;
+    using JournalTransactionGuard = UndoableSpace::JournalTransactionGuard;
+
+    static auto beginJournalTransactionInternal(UndoableSpace&                               space,
+                                                std::shared_ptr<UndoJournalRootState> const& state)
+        -> Expected<JournalTransactionGuard> {
+        return space.beginJournalTransactionInternal(state);
+    }
+    static auto commitJournalTransaction(UndoableSpace& space, UndoJournalRootState& state)
+        -> Expected<void> {
+        return space.commitJournalTransaction(state);
+    }
+    static auto recordJournalMutation(UndoableSpace&                 space,
+                                      UndoJournalRootState&          state,
+                                      UndoJournal::OperationKind     operation,
+                                      std::string_view               fullPath,
+                                      std::optional<NodeData> const& valueAfter,
+                                      std::optional<NodeData> const& inverseValue,
+                                      bool                           barrier) -> Expected<void> {
+        return space.recordJournalMutation(state, operation, fullPath, valueAfter, inverseValue, barrier);
+    }
+    static auto recordJournalOperation(UndoableSpace&                          space,
+                                       UndoJournalRootState&                   state,
+                                       std::string_view                        type,
+                                       std::chrono::steady_clock::duration     duration,
+                                       bool                                    success,
+                                       UndoJournal::JournalState::Stats const& beforeStats,
+                                       std::size_t                             beforeLiveBytes,
+                                       HistoryTelemetry const&                 beforeTelemetry,
+                                       HistoryTelemetry const&                 afterTelemetry,
+                                       std::string_view                        tag,
+                                       std::string                             message) -> void {
+        space.recordJournalOperation(state,
+                                     type,
+                                     duration,
+                                     success,
+                                     beforeStats,
+                                     beforeLiveBytes,
+                                     beforeTelemetry,
+                                     afterTelemetry,
+                                     tag,
+                                     std::move(message));
+    }
+};
+
 TEST_SUITE_BEGIN("history.undoable.transactions.coverage");
 
 TEST_CASE("beginJournalTransactionInternal rejects missing state") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
-    auto result = space.beginJournalTransactionInternal(nullptr);
+    auto result = Access::beginJournalTransactionInternal(space, nullptr);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::UnknownError);
 }
@@ -29,7 +79,7 @@ TEST_CASE("commitJournalTransaction handles empty and mismatched ownership") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     UndoJournalRootState state;
 
-    auto ok = space.commitJournalTransaction(state);
+    auto ok = Access::commitJournalTransaction(space, state);
     CHECK(ok.has_value());
 
     state.activeTransaction = UndoJournalRootState::TransactionState{
@@ -38,7 +88,7 @@ TEST_CASE("commitJournalTransaction handles empty and mismatched ownership") {
         .dirty          = false,
         .pendingEntries = {},
     };
-    auto mismatch = space.commitJournalTransaction(state);
+    auto mismatch = Access::commitJournalTransaction(space, state);
     CHECK_FALSE(mismatch.has_value());
     CHECK(mismatch.error().code == Error::Code::InvalidPermissions);
 }
@@ -54,23 +104,23 @@ TEST_CASE("recordJournalMutation ignores missing transactions and logs unsupport
     REQUIRE_FALSE(before.serialize(InputData{&value, meta}).has_value());
 
     UndoJournalRootState noTx;
-    auto ok = space.recordJournalMutation(noTx,
-                                          UndoJournal::OperationKind::Insert,
-                                          "/doc/value",
-                                          after,
-                                          before,
-                                          false);
+    auto ok = Access::recordJournalMutation(space, noTx,
+                                            UndoJournal::OperationKind::Insert,
+                                            "/doc/value",
+                                            after,
+                                            before,
+                                            false);
     CHECK(ok.has_value());
     CHECK(noTx.telemetry.unsupportedTotal == 0);
 
     UndoJournalRootState unsupportedState;
     std::optional<NodeData> emptyPayload{NodeData{}};
-    auto bad = space.recordJournalMutation(unsupportedState,
-                                           UndoJournal::OperationKind::Insert,
-                                           "/doc/empty",
-                                           emptyPayload,
-                                           emptyPayload,
-                                           false);
+    auto bad = Access::recordJournalMutation(space, unsupportedState,
+                                             UndoJournal::OperationKind::Insert,
+                                             "/doc/empty",
+                                             emptyPayload,
+                                             emptyPayload,
+                                             false);
     CHECK_FALSE(bad.has_value());
     CHECK(unsupportedState.telemetry.unsupportedTotal == 1);
     REQUIRE(unsupportedState.telemetry.unsupportedLog.size() == 1);
@@ -80,7 +130,7 @@ TEST_CASE("recordJournalMutation ignores missing transactions and logs unsupport
 }
 
 TEST_CASE("HistoryTransaction commit is a no-op without a guard") {
-    UndoableSpace::HistoryTransaction tx;
+    Access::HistoryTransaction tx;
     auto result = tx.commit();
     CHECK(result.has_value());
     CHECK_FALSE(static_cast<bool>(tx));
@@ -90,7 +140,7 @@ TEST_CASE("JournalTransactionGuard commit clears active state when empty") {
     UndoableSpace space{std::make_unique<PathSpace>(), {}};
     auto state = std::make_shared<UndoJournalRootState>();
 
-    auto guardExpected = space.beginJournalTransactionInternal(state);
+    auto guardExpected = Access::beginJournalTransactionInternal(space, state);
     REQUIRE(guardExpected.has_value());
     auto guard = std::move(guardExpected.value());
     CHECK(state->activeTransaction.has_value());
@@ -119,16 +169,16 @@ TEST_CASE("recordJournalOperation updates telemetry and last operation fields") 
     HistoryTelemetry beforeTelemetry = state.telemetry;
     HistoryTelemetry afterTelemetry  = state.telemetry;
 
-    space.recordJournalOperation(state,
-                                 "test",
-                                 std::chrono::milliseconds(5),
-                                 false,
-                                 beforeStats,
-                                 9,
-                                 beforeTelemetry,
-                                 afterTelemetry,
-                                 "tag",
-                                 "message");
+    Access::recordJournalOperation(space, state,
+                                   "test",
+                                   std::chrono::milliseconds(5),
+                                   false,
+                                   beforeStats,
+                                   9,
+                                   beforeTelemetry,
+                                   afterTelemetry,
+                                   "tag",
+                                   "message");
 
     REQUIRE(state.telemetry.lastOperation.has_value());
     auto const& op = *state.telemetry.lastOperation;
@@ -147,7 +197,7 @@ TEST_CASE("recordJournalOperation updates telemetry and last operation fields") 
 }
 
 TEST_CASE("JournalTransactionGuard commit and deactivate handle inactive guards") {
-    UndoableSpace::JournalTransactionGuard guard;
+    Access::JournalTransactionGuard guard;
     auto result = guard.commit();
     CHECK(result.has_value());
 
@@ -165,7 +215,7 @@ TEST_CASE("commitJournalTransaction handles zero depth and updates timestamps") 
         .dirty          = false,
         .pendingEntries = {},
     };
-    auto emptyCommit = space.commitJournalTransaction(state);
+    auto emptyCommit = Access::commitJournalTransaction(space, state);
     CHECK(emptyCommit.has_value());
     CHECK_FALSE(state.activeTransaction.has_value());
 
@@ -181,7 +231,7 @@ TEST_CASE("commitJournalTransaction handles zero depth and updates timestamps") 
     entry.monotonicNs = 0;
     state.activeTransaction->pendingEntries.push_back(entry);
 
-    auto commit = space.commitJournalTransaction(state);
+    auto commit = Access::commitJournalTransaction(space, state);
     CHECK(commit.has_value());
     CHECK(state.journal.size() == 1);
     auto const& stored = state.journal.entryAt(0);
@@ -219,7 +269,7 @@ TEST_CASE("commitJournalTransaction compacts persisted journal after trimming") 
         .pendingEntries = {entryA, entryB},
     };
 
-    auto result = space.commitJournalTransaction(state);
+    auto result = Access::commitJournalTransaction(space, state);
     CHECK(result.has_value());
     CHECK(state.journal.size() == 1);
     CHECK(state.telemetry.trimOperations >= 1);
@@ -238,12 +288,12 @@ TEST_CASE("recordJournalMutation reports inverse payload encoding failures") {
 
     UndoJournalRootState state;
     std::optional<NodeData> inverse{NodeData{}};
-    auto result = space.recordJournalMutation(state,
-                                              UndoJournal::OperationKind::Insert,
-                                              "/doc/inverse",
-                                              after,
-                                              inverse,
-                                              false);
+    auto result = Access::recordJournalMutation(space, state,
+                                                UndoJournal::OperationKind::Insert,
+                                                "/doc/inverse",
+                                                after,
+                                                inverse,
+                                                false);
     CHECK_FALSE(result.has_value());
     CHECK(state.telemetry.unsupportedTotal == 1);
     REQUIRE(state.telemetry.unsupportedLog.size() == 1);
@@ -286,7 +336,7 @@ TEST_CASE("commitJournalTransaction reports append failures") {
         .pendingEntries = {entry},
     };
 
-    auto result = space.commitJournalTransaction(state);
+    auto result = Access::commitJournalTransaction(space, state);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::UnknownError);
 
@@ -328,7 +378,7 @@ TEST_CASE("commitJournalTransaction reports persistence open failures") {
         .pendingEntries = {entry},
     };
 
-    auto result = space.commitJournalTransaction(state);
+    auto result = Access::commitJournalTransaction(space, state);
     CHECK_FALSE(result.has_value());
     CHECK(result.error().code == Error::Code::UnknownError);
 

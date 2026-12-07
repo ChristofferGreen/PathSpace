@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/TestAccess.hpp"
+
 #include <chrono>
 #include <memory>
 
@@ -19,6 +21,8 @@ struct Task;
  *   to the non-templated operations.
  */
 class Future {
+    template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
+
 public:
     Future();
     explicit Future(std::weak_ptr<Task> task);
