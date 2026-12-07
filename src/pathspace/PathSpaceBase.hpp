@@ -362,7 +362,7 @@ using PathVisitor = std::function<VisitControl(PathEntry const&, ValueHandle&)>;
  *
  * Public API overview:
  * - insert(path, value/execution): Insert typed values or executions at a path. Globs are allowed at insert to fan-out to existing nodes.
- * - read<T>(path[, Out]): Copy-read typed values; blocking/timeout via Out options. Paths must be concrete (non-glob).
+ * - read<T>(path[, Out]): Copy-read typed values; blocking/timeout via Out options. Glob components return the first match.
  * - read<FutureAny>(path): Non-blocking peek for an execution's type-erased future (if present at path).
  * - take<T>(path[, Out]): Pop-and-read typed values (FIFO for queues); supports blocking/timeout via Out & Pop.
  *

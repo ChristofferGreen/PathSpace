@@ -15,6 +15,7 @@ set(PATHSPACE_CORE_TEST_SOURCES
   unit/path/test_TransparentString.cpp
   unit/core/test_WaitMap.cpp
   unit/core/test_WaitMapClearRace.cpp
+  unit/core/test_WaitMapGlob.cpp
   unit/core/test_Node.cpp
   unit/core/test_NodeCoverage.cpp
   unit/core/test_LeafCoverage.cpp
@@ -54,6 +55,7 @@ set(PATHSPACE_CORE_TEST_SOURCES
   unit/task/test_TaskPoolShutdownState.cpp
   unit/trace/test_PathSpaceTrace.cpp
   unit/pathspace/test_PathSpaceRead.cpp
+  unit/pathspace/test_PathSpaceGlobWait.cpp
   unit/pathspace/test_PathSpaceNestingBasic.cpp
   unit/pathspace/test_PathSpaceNestingIndexed.cpp
   unit/pathspace/test_PathSpaceNestingLifecycle.cpp

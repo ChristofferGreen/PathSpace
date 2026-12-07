@@ -6,10 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -160,6 +161,17 @@ auto WaitMap::Guard::wait_until(std::chrono::time_point<std::chrono::system_cloc
     return status;
 }
 
+auto WaitMap::Guard::notified() -> bool {
+    auto* entryPtr = ensure_entry();
+    auto const current = entryPtr->notifyVersion.load(std::memory_order_acquire);
+    if (!versionInitialized) {
+        awaitedVersion     = current;
+        versionInitialized = true;
+        return false;
+    }
+    return current != awaitedVersion;
+}
+
 auto WaitMap::wait(std::string_view path) -> Guard {
     sp_log("WaitMap::wait for path: " + std::string(path), "WaitMap");
     if (WaitMap::debug_enabled()) {
@@ -171,74 +183,252 @@ auto WaitMap::wait(std::string_view path) -> Guard {
     // the same lock before it destroys the entries, so it can never free an entry between this
     // lookup and the Guard taking effect.
     std::uint64_t initialVersion = 0;
+    WaiterEntry*  entry          = nullptr;
     {
         std::lock_guard<std::timed_mutex> lock(registryMutex);
-        auto& entry    = this->entryLocked(path);
-        initialVersion = entry.notifyVersion.load(std::memory_order_acquire);
+        entry          = &this->entryLocked(path);
+        initialVersion = entry->notifyVersion.load(std::memory_order_acquire);
         this->activeWaiterCount.fetch_add(1, std::memory_order_acq_rel);
     }
     Guard guard(*this, path, initialVersion, false);
     guard.counted = true; // counted above, under the registry lock
+    guard.entry   = entry;
     return guard;
 }
 
-// Helper: traverse trie to the node for a concrete path; create nodes as needed.
-static WaitMap::TrieNode* getOrCreateTrieNode(std::unique_ptr<WaitMap::TrieNode>& root, std::string_view path) {
-    if (!root)
-        root = std::make_unique<WaitMap::TrieNode>();
+namespace {
 
-    auto* node   = root.get();
-    size_t start = 0;
+using TrieNode   = WaitMap::TrieNode;
+using GlobWaiter = WaitMap::GlobWaiter;
 
-    // Skip leading slash
-    if (!path.empty() && path.front() == '/')
-        start = 1;
+// Next non-empty component of `path` at or after `pos` ("/a//b" has the components "a" and "b").
+// Advances `pos` past it; returns an empty view when the path is exhausted.
+auto nextComponent(std::string_view path, std::size_t& pos) -> std::string_view {
+    while (pos < path.size() && path[pos] == '/') {
+        ++pos;
+    }
+    auto const start = pos;
+    while (pos < path.size() && path[pos] != '/') {
+        ++pos;
+    }
+    return path.substr(start, pos - start);
+}
 
-    while (start <= path.size()) {
-        size_t end = path.find('/', start);
-        size_t len = (end == std::string_view::npos ? path.size() : end) - start;
-        std::string_view name = path.substr(start, len);
-        if (!name.empty()) {
-            auto it = node->children.find(std::string(name));
-            if (it == node->children.end()) {
-                it = node->children.emplace(std::string(name), std::make_unique<WaitMap::TrieNode>()).first;
+// ----- Glob pattern automaton -----
+//
+// A pattern is a sequence of components; '**' matches zero or more whole components, every other
+// component exactly one (see "Glob Paths" in docs/AI_Architecture.md). The matcher runs the
+// pattern as an NFA over a path's components: bit i of a StateSet means "the first i pattern
+// components have been consumed". It answers the waiter question "can the pattern match this path
+// or a path below it?", the glob counterpart of a notify waking the waiters below the notified
+// node. A false positive only costs a spurious wakeup (the waiter re-checks); a false negative
+// would lose one, so every approximation errs towards waking.
+
+using StateSet = std::uint64_t;
+// Patterns with more components than the state set can track are treated as matching everything.
+constexpr std::size_t MaxTrackedPatternComponents = 63;
+
+auto isSuperComponent(std::string_view component) -> bool {
+    // Any component holding '**' is treated as the super-matcher (over-approximates "a**").
+    return component.find("**") != std::string_view::npos;
+}
+
+auto componentMatches(std::string_view patternComponent, std::string_view name) -> bool {
+    // Literal components are compared as the trie stores them (raw, escapes included).
+    return is_glob(patternComponent) ? match_names(patternComponent, name) : patternComponent == name;
+}
+
+template <typename Pattern>
+auto closeOverSupers(Pattern const& pattern, StateSet states) -> StateSet {
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        if (((states >> i) & 1U) != 0 && isSuperComponent(pattern[i])) {
+            states |= StateSet{1} << (i + 1); // '**' may match zero components
+        }
+    }
+    return states;
+}
+
+template <typename Pattern>
+auto initialStates(Pattern const& pattern) -> StateSet {
+    return closeOverSupers(pattern, StateSet{1});
+}
+
+// Consume one concrete path component.
+template <typename Pattern>
+auto stepStates(Pattern const& pattern, StateSet states, std::string_view name) -> StateSet {
+    StateSet next = 0;
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        if (((states >> i) & 1U) == 0) {
+            continue;
+        }
+        if (isSuperComponent(pattern[i])) {
+            next |= StateSet{1} << i; // '**' absorbs the component and may absorb more
+        } else if (componentMatches(pattern[i], name)) {
+            next |= StateSet{1} << (i + 1);
+        }
+    }
+    return closeOverSupers(pattern, next);
+}
+
+template <typename Pattern>
+auto acceptState(Pattern const& pattern) -> StateSet {
+    return StateSet{1} << pattern.size();
+}
+
+// Can `pattern` match the concrete path `remainder` or a path below it?
+auto patternReachesPath(std::vector<std::string> const& pattern, std::string_view remainder) -> bool {
+    if (pattern.size() > MaxTrackedPatternComponents) {
+        return true;
+    }
+    auto        states = initialStates(pattern);
+    std::size_t pos    = 0;
+    for (auto name = nextComponent(remainder, pos); !name.empty(); name = nextComponent(remainder, pos)) {
+        states = stepStates(pattern, states, name);
+        if (states == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Signal the waiters registered at `node` itself: concrete and glob alike.
+void signalNode(TrieNode& node, std::size_t& signaled) {
+    signalEntry(node.entry);
+    ++signaled;
+    for (auto& [pattern, glob] : node.globs) {
+        (void)pattern;
+        signalEntry(glob.entry);
+        ++signaled;
+    }
+}
+
+// Signal every waiter at `node` and below it.
+void signalSubtree(TrieNode& node, std::size_t& signaled) {
+    signalNode(node, signaled);
+    if (node.children.empty()) {
+        return; // the common case: no allocation
+    }
+    std::vector<TrieNode*> pending;
+    for (auto& [name, child] : node.children) {
+        (void)name;
+        pending.push_back(child.get());
+    }
+    while (!pending.empty()) {
+        auto* current = pending.back();
+        pending.pop_back();
+        signalNode(*current, signaled);
+        for (auto& [name, child] : current->children) {
+            (void)name;
+            pending.push_back(child.get());
+        }
+    }
+}
+
+// Collect every waiter entry in the trie (notifyAll, clear).
+void collectAll(TrieNode* root, std::vector<WaitMap::WaiterEntry*>& out) {
+    if (!root) {
+        return;
+    }
+    std::vector<TrieNode*> pending{root};
+    while (!pending.empty()) {
+        auto* current = pending.back();
+        pending.pop_back();
+        out.push_back(&current->entry);
+        for (auto& [pattern, glob] : current->globs) {
+            (void)pattern;
+            out.push_back(&glob.entry);
+        }
+        for (auto& [name, child] : current->children) {
+            (void)name;
+            pending.push_back(child.get());
+        }
+    }
+}
+
+// Concrete notification: walk the trie along `path`. Glob waiters hanging off the nodes on the way
+// are woken when their pattern can match `path` or a path below it; the node of `path` itself is
+// woken together with everything below it. Unrelated branches are never visited.
+void notifyConcrete(TrieNode* root, std::string_view path, std::size_t& signaled) {
+    auto*       node = root;
+    std::size_t pos  = 0;
+    while (node) {
+        std::size_t const remainderStart = pos;
+        auto const        name           = nextComponent(path, pos);
+        if (name.empty()) {
+            signalSubtree(*node, signaled);
+            return;
+        }
+        if (!node->globs.empty()) {
+            auto const remainder = path.substr(remainderStart);
+            for (auto& [key, glob] : node->globs) {
+                if (patternReachesPath(glob.pattern, remainder)) {
+                    sp_log("Found matching glob waiter: " + key, "WaitMap");
+                    signalEntry(glob.entry);
+                    ++signaled;
+                }
             }
-            node = it->second.get();
         }
-        if (end == std::string_view::npos)
-            break;
-        start = end + 1;
+        auto it = node->children.find(name);
+        node    = it == node->children.end() ? nullptr : it->second.get();
     }
-    return node;
 }
 
-// Helper: traverse trie without creating; return nullptr if not present.
-static WaitMap::TrieNode* findTrieNode(std::unique_ptr<WaitMap::TrieNode> const& root, std::string_view path) {
-    if (!root)
-        return nullptr;
-
-    auto* node   = root.get();
-    size_t start = 0;
-
-    if (!path.empty() && path.front() == '/')
-        start = 1;
-
-    while (start <= path.size()) {
-        size_t end = path.find('/', start);
-        size_t len = (end == std::string_view::npos ? path.size() : end) - start;
-        std::string_view name = path.substr(start, len);
-        if (!name.empty()) {
-            auto it = node->children.find(std::string(name));
-            if (it == node->children.end())
-                return nullptr;
-            node = it->second.get();
-        }
-        if (end == std::string_view::npos)
-            break;
-        start = end + 1;
+// Glob notification (for example a glob insert): wake every waiter that may be at or below a path
+// the pattern matches. The pattern runs as an automaton down the trie, so only branches it can
+// still match are visited. Glob waiters on a visited node are woken without matching the two
+// patterns against each other (conservative: a spurious wakeup at worst).
+void notifyGlob(TrieNode* root, std::string_view path, std::size_t& signaled) {
+    std::vector<std::string_view> pattern;
+    std::size_t                   pos = 0;
+    for (auto name = nextComponent(path, pos); !name.empty(); name = nextComponent(path, pos)) {
+        pattern.push_back(name);
     }
-    return node;
+    if (pattern.size() > MaxTrackedPatternComponents) {
+        signalSubtree(*root, signaled);
+        return;
+    }
+    auto const accept = acceptState(pattern);
+
+    std::vector<std::pair<TrieNode*, StateSet>> pending{{root, initialStates(pattern)}};
+    while (!pending.empty()) {
+        auto [node, states] = pending.back();
+        pending.pop_back();
+        if ((states & accept) != 0) {
+            signalSubtree(*node, signaled);
+            continue;
+        }
+        for (auto& [key, glob] : node->globs) {
+            (void)key;
+            signalEntry(glob.entry);
+            ++signaled;
+        }
+        // Follow literal components by lookup; any glob component needs a scan of the children.
+        bool scanChildren = false;
+        for (std::size_t i = 0; i < pattern.size() && !scanChildren; ++i) {
+            scanChildren = ((states >> i) & 1U) != 0 && is_glob(pattern[i]);
+        }
+        if (scanChildren) {
+            for (auto& [name, child] : node->children) {
+                if (auto next = stepStates(pattern, states, name); next != 0) {
+                    pending.emplace_back(child.get(), next);
+                }
+            }
+            continue;
+        }
+        for (std::size_t i = 0; i < pattern.size(); ++i) {
+            if (((states >> i) & 1U) == 0) {
+                continue;
+            }
+            if (auto it = node->children.find(pattern[i]); it != node->children.end()) {
+                if (auto next = stepStates(pattern, states, it->first); next != 0) {
+                    pending.emplace_back(it->second.get(), next);
+                }
+            }
+        }
+    }
 }
+
+} // namespace
 
 auto WaitMap::notify(std::string_view path) -> void {
     auto const lockAttempt = std::chrono::steady_clock::now();
@@ -253,117 +443,27 @@ auto WaitMap::notify(std::string_view path) -> void {
     auto const lockWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - lockAttempt);
 
-    // Gather CVs to notify without holding the mutex during notify_all
-    std::vector<WaiterEntry*> toNotify;
-    std::vector<WaiterEntry*> toNotifyGlob;
-
-    if (is_concrete(path)) {
-        // Notify trie node CV for concrete path
-        // A change at a node can make everything below it readable (for example a nested space
-        // inserted at the node), so waiters on descendants are woken as well.
-        if (auto* node = findTrieNode(this->root, path)) {
-            sp_log("Found matching concrete path", "WaitMap");
-            std::vector<TrieNode*> pending{node};
-            while (!pending.empty()) {
-                auto* current = pending.back();
-                pending.pop_back();
-                toNotify.push_back(&current->entry);
-                for (auto& [childName, child] : current->children) {
-                    (void)childName;
-                    pending.push_back(child.get());
-                }
-            }
-        }
-
-        // Notify any glob waiters that match this concrete path
-        for (auto& [pattern, entry] : this->globWaiters) {
-            if (is_glob(pattern) && match_paths(pattern, path)) {
-                sp_log("Found matching glob waiter: " + pattern, "WaitMap");
-                toNotifyGlob.push_back(&entry);
-            }
-        }
-    } else {
-        // Glob notify: find all concrete registered paths that match
-        if (!this->root) {
-            sp_log("No trie root; nothing to notify for glob", "WaitMap");
+    // Entries are signaled while the registry mutex is held, so clear() cannot destroy them
+    // concurrently (lock order: registry mutex, then entry mutex).
+    std::size_t signaled = 0;
+    if (this->root) {
+        if (is_concrete(path)) {
+            notifyConcrete(this->root.get(), path, signaled);
         } else {
-            std::function<void(TrieNode*, std::string&)> dfs;
-            dfs = [&](TrieNode* node, std::string& current) {
-                if (!current.empty() && current[0] != '/')
-                    current.insert(current.begin(), '/');
-
-                if (!current.empty()) {
-                    if (match_paths(path, current)) {
-                        sp_log("Queueing notify for matching path: " + current, "WaitMap");
-                        toNotify.push_back(&node->entry);
-                    }
-                }
-
-                for (auto& [name, childPtr] : node->children) {
-                    size_t oldSize = current.size();
-                    if (current == "/" || current.empty())
-                        current = "/" + name;
-                    else
-                        current += "/" + name;
-                    dfs(childPtr.get(), current);
-                    current.resize(oldSize);
-                }
-            };
-
-            std::string prefix;
-            // Root represents "/", ensure we also consider "/" itself when matching
-            if (path == "/" || match_paths(path, "/")) {
-                // Notify root node CV if present
-                if (this->root) {
-                    sp_log("Queueing notify for matching root path: /", "WaitMap");
-                    toNotify.push_back(&this->root->entry);
-                }
-            }
-            dfs(this->root.get(), prefix);
+            notifyGlob(this->root.get(), path, signaled);
         }
     }
 
     if (WaitMap::debug_enabled()) {
-        WaitMap::debug_log("notify",
-                           path,
-                           lockWaitMs,
-                           std::chrono::milliseconds{0},
-                           toNotify.size() + toNotifyGlob.size());
-    }
-
-    // Keep the registry mutex held while notifying to prevent entries from
-    // being cleared concurrently and leaving dangling pointers.
-    for (auto* entry : toNotify) {
-        signalEntry(*entry);
-    }
-    for (auto* entry : toNotifyGlob) {
-        signalEntry(*entry);
+        WaitMap::debug_log("notify", path, lockWaitMs, std::chrono::milliseconds{0}, signaled);
     }
 }
 
 auto WaitMap::notifyAll() -> void {
-
     std::vector<WaiterEntry*> toNotify;
 
     std::unique_lock<std::timed_mutex> lock(registryMutex);
-
-    // Notify all trie-based concrete waiters
-    if (this->root) {
-        std::function<void(TrieNode*)> dfsNotify = [&](TrieNode* node) {
-            if (!node) return;
-            toNotify.push_back(&node->entry);
-            for (auto& [_, child] : node->children) {
-                dfsNotify(child.get());
-            }
-        };
-        dfsNotify(this->root.get());
-    }
-
-    // Notify all glob waiters
-    for (auto& [pattern, entry] : this->globWaiters) {
-        (void)pattern;
-        toNotify.push_back(&entry);
-    }
+    collectAll(this->root.get(), toNotify);
 
     // Hold the registry mutex while notifying to avoid concurrent clear().
     for (auto* entry : toNotify) {
@@ -376,23 +476,7 @@ auto WaitMap::clear() -> void {
     std::vector<WaiterEntry*> toNotify;
     {
         std::lock_guard<std::timed_mutex> lock(registryMutex);
-
-        // Gather all trie-based CVs
-        if (this->root) {
-            std::function<void(TrieNode*)> dfsNotify = [&](TrieNode* node) {
-                if (!node) return;
-                toNotify.push_back(&node->entry);
-                for (auto& [_, child] : node->children) {
-                    dfsNotify(child.get());
-                }
-            };
-            dfsNotify(this->root.get());
-        }
-
-        // Gather all glob CVs
-        for (auto& [_, entry] : this->globWaiters) {
-            toNotify.push_back(&entry);
-        }
+        collectAll(this->root.get(), toNotify);
     } // release registry lock before notifying
 
     for (auto* entry : toNotify) {
@@ -419,7 +503,6 @@ auto WaitMap::clear() -> void {
     {
         std::lock_guard<std::timed_mutex> lock(registryMutex);
         if (this->activeWaiterCount.load(std::memory_order_acquire) == 0) {
-            this->globWaiters.clear();
             this->root.reset();
         }
     }
@@ -430,20 +513,33 @@ auto WaitMap::getEntry(std::string_view path) -> WaiterEntry& {
     return this->entryLocked(path);
 }
 
-// Requires registryMutex.
+// Requires registryMutex. Concrete paths use the entry of their trie node; a glob pattern gets its
+// own entry in the node of its literal prefix. Nodes are created on first use and live until
+// clear(), so the returned reference stays valid while a Guard uses it.
 auto WaitMap::entryLocked(std::string_view path) -> WaiterEntry& {
-    // Glob waiters: keep a separate registry (note: map CV is used only for glob waits)
-    if (is_glob(path)) {
-        return this->globWaiters[std::string(path)];
-    }
-
-    // Concrete waiters: ensure trie node exists and return its CV for stable storage
-    if (!this->root)
+    if (!this->root) {
         this->root = std::make_unique<TrieNode>();
-    TrieNode* node = getOrCreateTrieNode(this->root, path);
-
-
-
+    }
+    bool const  isGlobPattern = is_glob(path);
+    auto*       node          = this->root.get();
+    std::size_t pos           = 0;
+    for (auto name = nextComponent(path, pos); !name.empty(); name = nextComponent(path, pos)) {
+        if (isGlobPattern && is_glob(name)) {
+            auto [it, inserted] = node->globs.try_emplace(std::string(path));
+            if (inserted) {
+                it->second.pattern.emplace_back(name);
+                for (auto rest = nextComponent(path, pos); !rest.empty(); rest = nextComponent(path, pos)) {
+                    it->second.pattern.emplace_back(rest);
+                }
+            }
+            return it->second.entry;
+        }
+        auto it = node->children.find(name);
+        if (it == node->children.end()) {
+            it = node->children.emplace(std::string(name), std::make_unique<TrieNode>()).first;
+        }
+        node = it->second.get();
+    }
     return node->entry;
 }
 

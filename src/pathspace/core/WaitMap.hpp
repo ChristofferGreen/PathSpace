@@ -11,6 +11,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <memory>
+#include <vector>
 
 namespace SP {
 
@@ -74,6 +75,10 @@ struct WaitMap {
             return result;
         }
 
+        // True when a notification reached this guard's path since the guard captured its version
+        // (or since its last wait returned). Never blocks; a wait_until would return at once.
+        [[nodiscard]] auto notified() -> bool;
+
     private:
         friend struct WaitMap; // wait() counts the waiter under the registry lock and marks the Guard
 
@@ -98,7 +103,7 @@ struct WaitMap {
 
     auto hasWaiters() const -> bool {
         std::lock_guard<std::timed_mutex> lock(registryMutex);
-        return (this->root != nullptr) || !this->globWaiters.empty();
+        return this->root != nullptr;
     }
 
 private:
@@ -109,25 +114,29 @@ public:
         std::mutex              mutex;
         std::atomic<std::uint64_t> notifyVersion{0};
     };
-    // Trie-based waiter storage for concrete paths.
-    // Each node holds a CV for waiters on that exact node name.
+    // A glob waiter lives in the trie node of its literal prefix: the components before the first
+    // one that holds a glob ("/a/b/*/c" lives in the node "/a/b"). `pattern` holds the remaining
+    // components, starting with that first glob component.
+    struct GlobWaiter {
+        std::vector<std::string> pattern;
+        WaiterEntry              entry;
+    };
+    // The one waiter registry: a trie keyed by path component. A node holds the entry for waiters
+    // on exactly its path and the glob waiters whose literal prefix is its path. A notification
+    // therefore only looks at the nodes along its own path and below it, never at unrelated
+    // waiters (see "Wait/notify protocol" in docs/AI_Architecture.md).
     struct TrieNode {
         std::unordered_map<std::string, std::unique_ptr<TrieNode>, TransparentStringHash, std::equal_to<>> children;
         WaiterEntry entry;
+        std::unordered_map<std::string, GlobWaiter, TransparentStringHash, std::equal_to<>> globs; // key: full pattern
     };
 private:
 
     // Root of the trie (created on first use).
     std::unique_ptr<TrieNode> root;
 
-    // Existing API compatibility (current .cpp still uses these; slated for migration):
     auto getEntry(std::string_view path) -> WaiterEntry&;
     auto entryLocked(std::string_view path) -> WaiterEntry&; // caller holds registryMutex
-
-
-    // Glob waiters are tracked separately by their pattern.
-    // During notify, candidates are filtered via prefix/components and matched with match_paths.
-    std::unordered_map<std::string, WaiterEntry, TransparentStringHash, std::equal_to<>> globWaiters;
 
     mutable std::timed_mutex registryMutex;
 

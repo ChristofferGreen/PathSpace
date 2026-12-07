@@ -911,39 +911,73 @@ auto Leaf::outAtNode(Node& node,
     }
 
     // Intermediate component
+    auto const nextIter = iter.next();
+    // Continue below `child`: into the nested space it holds, if any, else down the trie.
+    auto descend = [&](Node& child, std::optional<std::size_t> index) -> std::optional<Error> {
+        std::shared_ptr<PathSpaceBase> nested;
+        {
+            std::lock_guard<std::mutex> lg(child.payloadMutex);
+            if (child.data) {
+                nested = child.data->borrowNestedShared(index.value_or(0));
+            }
+        }
+        if (nested) {
+            std::string relative{"/"};
+            relative.append(nextIter.currentToEnd());
+            Iterator nestedIter{relative};
+            return nested->out(nestedIter, inputMetadata, Out{.doPop = doExtract}, obj);
+        }
+        if (index.has_value()) {
+            return Error{Error::Code::NoSuchPath, "Nested PathSpace index not found"};
+        }
+        return outAtNode(child, nextIter, inputMetadata, obj, doExtract, &node, nextIter.currentComponent());
+    };
+
     bool const nameIsGlob = parsed.index.has_value() ? false : is_glob(name);
     if (nameIsGlob) {
+        // Descend into the matching children in lexicographic order (as a final glob component
+        // does) and return the first value found below one of them.
+        std::vector<std::string> matches;
+        node.children.for_each([&](auto const& kv) {
+            if (match_names(name, kv.first)) {
+                matches.emplace_back(kv.first);
+            }
+        });
+        std::sort(matches.begin(), matches.end());
+        std::optional<Error> firstHardError;
+        bool                 sawTypeMismatch = false;
+        for (auto const& key : matches) {
+            Node* child = node.getChild(key);
+            if (!child) {
+                continue;
+            }
+            auto res = descend(*child, std::nullopt);
+            if (!res.has_value()) {
+                return std::nullopt;
+            }
+            auto const code = res->code;
+            if (code == Error::Code::ExecutionFailed) {
+                return res; // reported, not skipped (a take has consumed it)
+            }
+            if (code == Error::Code::InvalidType) {
+                sawTypeMismatch = true;
+            } else if (code != Error::Code::NoSuchPath && code != Error::Code::NoObjectFound && !firstHardError) {
+                firstHardError = std::move(res);
+            }
+        }
+        if (firstHardError) {
+            return firstHardError;
+        }
+        if (sawTypeMismatch) {
+            return Error{Error::Code::InvalidType, "Type mismatch during deserialization"};
+        }
         return Error{Error::Code::NoSuchPath, "Path not found"};
     }
 
     Node* child = node.getChild(baseNameView);
     if (!child)
         return Error{Error::Code::NoSuchPath, "Path not found"};
-
-    // If this node stores data and no deeper structure, it's an invalid subcomponent
-    auto const nextIter = iter.next();
-    std::shared_ptr<PathSpaceBase> nested;
-    {
-        std::lock_guard<std::mutex> lg(child->payloadMutex);
-        if (child->data) {
-            if (parsed.index.has_value()) {
-                nested = child->data->borrowNestedShared(*parsed.index);
-            } else {
-                nested = child->data->borrowNestedShared(0);
-            }
-        }
-    }
-    if (nested) {
-        std::string relative{"/"};
-        relative.append(nextIter.currentToEnd());
-        Iterator nestedIter{relative};
-        return nested->out(nestedIter, inputMetadata, Out{.doPop = doExtract}, obj);
-    }
-    if (parsed.index.has_value()) {
-        return Error{Error::Code::NoSuchPath, "Nested PathSpace index not found"};
-    }
-
-    return outAtNode(*child, nextIter, inputMetadata, obj, doExtract, &node, nextIter.currentComponent());
+    return descend(*child, parsed.index);
 }
 
 auto Leaf::extractSerializedAtNode(Node& node,
