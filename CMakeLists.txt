@@ -22,6 +22,35 @@ project(PathSpace LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Prototype: encode generic NodeData values with the C++26 static-reflection codec
+# (src/pathspace/type/ReflectionCodec.hpp) instead of Alpaca. Same wire format; see
+# docs/Plan_Reflection_Serialization.md. Needs P2996 static reflection, e.g. GCC 16: cmake -DCMAKE_CXX_COMPILER=g++-16 -DPATHSPACE_REFLECTION_SERIALIZATION=ON
+option(PATHSPACE_REFLECTION_SERIALIZATION "Serialize generic values with the C++26 reflection codec (needs P2996, e.g. GCC 16)" OFF)
+if(PATHSPACE_REFLECTION_SERIALIZATION)
+    set(CMAKE_CXX_STANDARD 26)
+    set(PATHSPACE_REFLECTION_FLAGS "-freflection")
+    include(CheckCXXSourceCompiles)
+    set(_pathspace_saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -std=c++26 ${PATHSPACE_REFLECTION_FLAGS}")
+    check_cxx_source_compiles("
+        #include <meta>
+        #if !defined(__cpp_impl_reflection)
+        #error no reflection
+        #endif
+        struct Probe { int a; double b; };
+        static_assert(std::meta::nonstatic_data_members_of(
+            ^^Probe, std::meta::access_context::unchecked()).size() == 2);
+        int main() { return 0; }
+    " PATHSPACE_COMPILER_HAS_REFLECTION)
+    set(CMAKE_REQUIRED_FLAGS "${_pathspace_saved_required_flags}")
+    if(NOT PATHSPACE_COMPILER_HAS_REFLECTION)
+        message(FATAL_ERROR
+            "PATHSPACE_REFLECTION_SERIALIZATION=ON needs a compiler with C++26 static reflection (P2996); "
+            "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} does not "
+            "provide them. Use e.g. GCC 16 (-DCMAKE_CXX_COMPILER=g++-16) or turn the option OFF.")
+    endif()
+endif()
+
 # Add options for sanitizers
 option(ENABLE_THREAD_SANITIZER "Enable Thread Sanitizer" OFF)
 # ASan is on by default for non-Release builds; Release builds default to off

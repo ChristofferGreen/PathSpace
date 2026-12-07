@@ -26,6 +26,7 @@ set(PATHSPACE_CORE_TEST_SOURCES
   unit/type/test_InputDataCoverage.cpp
   unit/type/test_InputMetadata.cpp
   unit/type/test_Serialization.cpp
+  unit/type/test_ReflectionCodec.cpp
   unit/type/test_DataCategory.cpp
   unit/type/test_FunctionCategory.cpp
   unit/type/test_TypeMetadataRegistry.cpp

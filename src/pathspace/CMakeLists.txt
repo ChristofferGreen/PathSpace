@@ -76,6 +76,12 @@ if(PATHSPACE_NEEDS_EXPECTED_SHIM)
 endif()
 
 target_compile_options(PathSpace PUBLIC "-Wno-deprecated")
+
+# Every consumer of type/serialization.hpp must agree on the codec, so the switch is PUBLIC.
+if(PATHSPACE_REFLECTION_SERIALIZATION)
+    target_compile_options(PathSpace PUBLIC ${PATHSPACE_REFLECTION_FLAGS})
+    target_compile_definitions(PathSpace PUBLIC PATHSPACE_REFLECTION_SERIALIZATION=1)
+endif()
 pathspace_enable_warnings(PathSpace SHADOW)
 
 if(PATHSPACE_CLANG_TIDY)

@@ -51,6 +51,21 @@ struct ErrorCodeDecode {
 };
 } // namespace
 
+// The fault-injection types below customize alpaca::serialize/deserialize; keep them on the
+// Alpaca codec in reflection builds too (PATHSPACE_REFLECTION_SERIALIZATION).
+#if PATHSPACE_HAS_REFLECTION_CODEC
+namespace SP {
+template <>
+inline constexpr bool PreferAlpacaCodec<ThrowOnSerialize> = true;
+template <>
+inline constexpr bool PreferAlpacaCodec<ThrowOnDeserialize> = true;
+template <>
+inline constexpr bool PreferAlpacaCodec<ShortSerializeLongDecode> = true;
+template <>
+inline constexpr bool PreferAlpacaCodec<ErrorCodeDecode> = true;
+} // namespace SP
+#endif
+
 TEST_SUITE_BEGIN("type.serialization");
 
 TEST_CASE("serialize handles empty structs and emits header only") {
