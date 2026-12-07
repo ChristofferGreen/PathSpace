@@ -101,10 +101,3 @@ task {
     "GCC build is warning-free and CI enables -DPATHSPACE_WERROR=ON on Linux too."
   ]
 }
-
-task {
-  name: "Require CI Checks in Branch Protection [CI]"
-  description: "CI is green on master (ci.yml: Linux GCC, macOS -Werror, loop-stability). master has no branch protection. Requiring checks would reject direct pushes to master, so it implies a PR-based workflow. Awaiting maintainer decision. The nightly tsan.yml workflow is disabled; TSan runs locally via ./scripts/compile.sh --tsan --test."
-  status: planned
-  priority: P2
-}

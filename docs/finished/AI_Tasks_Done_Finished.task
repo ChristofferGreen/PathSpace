@@ -277,3 +277,10 @@ task {
   status: completed
   priority: P3
 }
+
+task {
+  name: "Require CI Checks in Branch Protection [CI]"
+  description: "Won't do (maintainer decision 2026-12-07). Required checks would reject direct pushes to master and force a PR workflow. The local pre-push hook (clean build + 5-loop) gates pushes instead; GitHub CI (ci.yml) still runs on every push. The nightly tsan.yml workflow is disabled; run ./scripts/compile.sh --tsan --test locally."
+  status: wontdo
+  priority: P2
+}
