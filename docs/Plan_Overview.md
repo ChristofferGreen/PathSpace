@@ -1,9 +1,10 @@
 # PathSpace Plans Overview
 
-Index of planning documents. There are no active plans at the moment; the work tracked here has shipped and is archived under `docs/finished/`.
+Index of planning documents. Shipped work is archived under `docs/finished/`.
 
 ## Active Plans
 - `Plan_Symlinks.md` — symlink semantics and API (implemented; follow-ups listed under "Limitations").
+- `Plan_Reflection_Serialization.md` (P3) — replace Alpaca with a C++26 static-reflection codec; prototype behind `PATHSPACE_REFLECTION_SERIALIZATION` (default OFF), default flips when the listed compiler/CI triggers hold.
 
 ## Archived Plans (`docs/finished/`)
 - Core: `Plan_PathSpace_Finished.md`, `Plan_PathSpaceMinimalCore_Finished.md`, `Plan_PathSpace_POD_FastPath.md`, `Plan_PathSpaceTrellis_Finished.md`, `Plan_PathSpace_FanIn_Abandoned.md`

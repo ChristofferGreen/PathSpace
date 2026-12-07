@@ -259,7 +259,7 @@ int main() {
 ## Data types and serialization
 
 - Fundamental types (int, double, etc.) are serialized directly
-- std::string and many STL containers and user-defined structs are serialized via Alpaca (see src/pathspace/type/serialization.hpp)
+- std::string and many STL containers and user-defined structs are serialized via Alpaca (see src/pathspace/type/serialization.hpp); a C++26 reflection codec with the same wire format can be enabled with `-DPATHSPACE_REFLECTION_SERIALIZATION=ON` on GCC 16 (see docs/Plan_Reflection_Serialization.md)
 - For custom structs, Alpaca can usually serialize them by value; see Alpaca's docs for constraints and attributes
 - Executions (functions/lambdas) are not serialized; they’re run within the process and their results are stored/served
 

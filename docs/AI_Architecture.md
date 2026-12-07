@@ -378,8 +378,9 @@ The operations in the base language are insert/read/extract, they are implemente
 A normal PathSpace will store data by serialising it to a std::vector<std::byte>. That vector can contain data of different types and a separate vector storing std::type_id pointers
 together with how many objects or that type are in a row will be used to determine what parts of the data vector has what type. std::function objects will be stored in their own vector
 as well since they can not be serialised. Insert will append serialised data to this vector. Extract will not necessarily erase from the front of the vector since this would be too costly,
-a pointer to the front element will instead be stored and its position changed forward when a extract is issued. At first the serialisation will be done via the alpaca library but when a
-compiler supporting the C++26 serialisation functionality it will be rewritten to use that instead.
+a pointer to the front element will instead be stored and its position changed forward when a extract is issued. Generic values are serialised by the codec selected in
+`type/serialization.hpp`: Alpaca (`type/AlpacaCodec.hpp`) by default, or the C++26 static-reflection codec (`type/ReflectionCodec.hpp`) when built with
+`PATHSPACE_REFLECTION_SERIALIZATION=ON` on a compiler with P2996 (GCC 16). Both write the same bytes; see `docs/Plan_Reflection_Serialization.md`.
 
 ### POD fast path and span access
 Trivially copyable types (`podPreferred`) are stored in a lock-free single-lane queue (`PodPayload`) instead of serialized `NodeData`. Concurrency contract:
@@ -422,7 +423,7 @@ Tree and payload storage allocate from a `std::pmr::memory_resource`. User-facin
 Unit testing is by using the C++ doctest library.
 
 ## Exception Handling
-PathSpace code should not throw C++ exceptions. All failures must travel through explicit status channels (`std::expected`, `Error`, variant/enum results, or structured logs) so callers can react deterministically. Exceptions are only acceptable when wrapping third-party libraries (the Alpaca calls in `type/serialization.hpp` are guarded by try/catch and converted to `Error`) or for container-style programmer errors in `SlidingBuffer` (`at`, `resize` mirror `std::vector`).
+PathSpace code should not throw C++ exceptions. All failures must travel through explicit status channels (`std::expected`, `Error`, variant/enum results, or structured logs) so callers can react deterministically. Exceptions are only acceptable when wrapping third-party libraries (the Alpaca calls in `type/AlpacaCodec.hpp` are guarded by try/catch and converted to `Error`) or for container-style programmer errors in `SlidingBuffer` (`at`, `resize` mirror `std::vector`).
 
 - Serialization hooks in `InputMetadata` (`deserialize`, `deserializePop`) return `std::optional<Error>`: `std::nullopt` means the destination was fully written; truncated or corrupt bytes yield `MalformedInput`/`UnserializableType` and leave the destination untouched.
 
