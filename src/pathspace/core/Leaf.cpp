@@ -1240,11 +1240,9 @@ auto Leaf::spanPackConst(std::span<const std::string> paths,
         std::optional<std::size_t>     expectedCount;
         Node&                          rootRef = this->mutableRoot();
         std::optional<Error>           lastError;
+        // Captures every lane's span; the keepers pin the buffers once the lanes are let go.
         auto recurse = [&](auto&& self, std::size_t idx) -> Expected<void> {
             if (idx == paths.size()) {
-                if (auto err = fn(std::span<RawConstSpan const>(spans.data(), spans.size()))) {
-                    return std::unexpected(*err);
-                }
                 return {};
             }
 
@@ -1281,9 +1279,18 @@ auto Leaf::spanPackConst(std::span<const std::string> paths,
             return {};
         };
 
-        auto res = recurse(recurse, 0);
+        // Capture under the pack-insert lock so a concurrent pack insert is seen either not at all or
+        // fully published (as spanPackMut does); the callback runs after the lock is released.
+        Expected<void> res;
+        {
+            std::scoped_lock packLock(this->packInsertMutex);
+            res = recurse(recurse, 0);
+        }
         if (res) {
-            return res; // success
+            if (auto err = fn(std::span<RawConstSpan const>(spans.data(), spans.size()))) {
+                return std::unexpected(*err);
+            }
+            return {};
         }
         lastError = res.error();
         if (lastError->code != Error::Code::InvalidType
@@ -1291,7 +1298,7 @@ auto Leaf::spanPackConst(std::span<const std::string> paths,
             || attempt == MaxAttempts - 1) {
             return std::unexpected(*lastError);
         }
-        // Retry on transient span length mismatches that can occur mid-insert.
+        // Lanes written outside pack inserts can still differ in length for a moment: retry.
         std::this_thread::yield();
     }
     return std::unexpected(Error{Error::Code::UnknownError, "Span pack read retry exhausted"});

@@ -244,6 +244,17 @@ code change), `open-decision` (test written and skipped; needs a maintainer deci
   the callback and before the retry sleep), so it sees a pack insert either not at all or fully
   published.
 
+### P6 - `spanPackConst` reported a half-done pack insert as a length mismatch
+- What: the const pack read captured its lanes without `packInsertMutex` and retried a
+  "Span lengths mismatch" only four times with a yield in between. A read racing a pack insert
+  that had published one lane but not the next returned the error (seen under ThreadSanitizer,
+  which slows the writer down).
+- Test: `tests/unit/pathspace/test_PathSpacePodFastpathConcurrency.cpp`,
+  `Pack insert concurrent const readers stay aligned`.
+- Status: fixed.
+- Fix: as in P5, each attempt captures the lanes under `packInsertMutex` and runs the callback
+  after releasing it; the buffers stay pinned by their keepers.
+
 ## Layers (`src/pathspace/layer`)
 
 ### L1 - Snapshot worker retried a failing rebuild in a tight loop

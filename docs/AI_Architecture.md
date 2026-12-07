@@ -385,7 +385,7 @@ Trivially copyable types (`podPreferred`) are stored in a lock-free single-lane 
 - A mutable span (`take(path, [](std::span<T>) {...})` and the spans handed out by `spanPackMut`) has exclusive write access to the elements it covers. Do not run `take`, `read`, a const span or another mutable span on the same lane while such an edit runs; the element values would be a data race. Queue structure and element counts stay consistent either way.
 - The payload cannot enforce this itself: pack operations hand raw pointers to the caller after the payload has returned, so exclusion has to come from the caller. Debug builds (NDEBUG undefined, which includes the sanitizer builds) assert on the single-lane violations they can observe.
 - Mutable pack spans (`spanPackMut`) are not covered by the assertion; the same rule applies to them.
-- `spanPackMut` captures all lanes under the pack-insert lock (released before the callback), so it never observes a pack insert half-done.
+- `spanPackConst` and `spanPackMut` capture all lanes under the pack-insert lock (released before the callback), so they never observe a pack insert half-done.
 
 ## Backpressure & Queue Limits
 PathSpace has no global flow control: producers are never blocked by `insert`, and the core imposes no size limit. What happens under producer/consumer skew depends on where the queue lives.
