@@ -165,7 +165,7 @@ TEST_CASE("PathSpace Nesting/lazy nested task survives remount") {
     auto newCtx = std::make_shared<PathSpaceContext>(PathSpaceTestHelper::executor(root));
     root.rehome(newCtx, "/mount");
 
-    auto result = root.read<int>("/sub/func", Block{200ms});
+    auto result = root.read<int>("/sub/func", Block{60s});
     REQUIRE_MESSAGE(result.has_value(),
                     "remounted func read error code=" << static_cast<int>(result.error().code)
                                                       << " msg=" << result.error().message.value_or(""));

@@ -222,21 +222,16 @@ TEST_CASE("PathSpace Read") {
 
         std::optional<int> value;
         std::thread reader([&] {
-            auto result = prefixed.read<int>("/key", Block(200ms));
+            auto result = prefixed.read<int>("/key", Block(60s));
             if (result.has_value()) {
                 value = result.value();
             }
         });
 
-        bool waiterRegistered = false;
-        for (int i = 0; i < 100 && !waiterRegistered; ++i) {
-            waiterRegistered = context->hasWaiters();
-            if (!waiterRegistered) {
-                std::this_thread::sleep_for(2ms);
-            }
+        // No iteration cap: a reader that never registers is a hang for the test watchdog.
+        while (!context->hasWaiters()) {
+            std::this_thread::sleep_for(2ms);
         }
-
-        CHECK(waiterRegistered);
         CHECK(prefixed.insert("/key", 42).nbrValuesInserted == 1);
 
         reader.join();

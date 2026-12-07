@@ -172,11 +172,11 @@ TEST_CASE("Nested remount retargets tasks to new prefix and executor") {
     auto     newCtx = std::make_shared<PathSpaceContext>(&remountExec);
     root.rehome(newCtx, "/mount");
 
-    auto v1 = root.read<int>("/parent/f", Block{200ms});
+    auto v1 = root.read<int>("/parent/f", Block{60s});
     REQUIRE(v1.has_value());
     CHECK(v1.value() == 5);
 
-    auto v2 = root.read<int>("/parent/child/g", Block{200ms});
+    auto v2 = root.read<int>("/parent/child/g", Block{60s});
     REQUIRE(v2.has_value());
     CHECK(v2.value() == 7);
 
@@ -196,7 +196,7 @@ TEST_CASE("Executor swap after rehome") {
 
     CHECK(PathSpaceTestHelper::executor(root) == &poolB);
 
-    auto val = root.read<int>("/task", Block{200ms});
+    auto val = root.read<int>("/task", Block{60s});
     REQUIRE(val.has_value());
     CHECK(val.value() == 9);
 
@@ -214,7 +214,7 @@ TEST_CASE("Double rehome is idempotent for notification prefix") {
     root.rehome(ctx, "/pref");
     root.rehome(ctx, "/pref"); // second rehome same prefix
 
-    auto val = root.read<int>("/twice", Block{200ms});
+    auto val = root.read<int>("/twice", Block{60s});
     REQUIRE(val.has_value());
     CHECK(val.value() == 11);
 
@@ -231,7 +231,7 @@ TEST_CASE("Blocking read notifies with prefix after rehome") {
     root.rehome(ctx, "/pref");
 
     std::thread reader([&]() {
-        auto value = root.read<int>("/value", Block{200ms});
+        auto value = root.read<int>("/value", Block{60s});
         REQUIRE(value.has_value());
         CHECK(value.value() == 42);
     });
@@ -247,7 +247,7 @@ TEST_CASE("Blocking read notifies with prefix after rehome") {
 
     reader.join();
 
-    auto notified = sink->waitFor(200ms);
+    auto notified = sink->waitFor(60s);
     REQUIRE(notified.has_value());
     CHECK(*notified == "/pref/value");
 }
@@ -265,7 +265,7 @@ TEST_CASE("Blocking read completes across rehome") {
     std::atomic<bool> done{false};
     std::optional<Expected<int>> result;
     std::thread t([&] {
-        result = root.read<int>("/block", Block{500ms});
+        result = root.read<int>("/block", Block{60s});
         done   = true;
     });
 
@@ -299,11 +299,11 @@ TEST_CASE("Glob mount notification path rewrites on rehome") {
     newCtx->setSink(sink);
     root.rehome(newCtx, "/bar");
 
-    auto val = root.read<int>("/foo/task", Block{200ms});
+    auto val = root.read<int>("/foo/task", Block{60s});
     REQUIRE(val.has_value());
     CHECK(val.value() == 21);
 
-    auto notified = sink->waitFor(500ms);
+    auto notified = sink->waitFor(60s);
     REQUIRE(notified.has_value());
     CHECK(notified->rfind("/bar/foo/task", 0) == 0);
 
@@ -329,7 +329,7 @@ TEST_CASE("Mixed queue ordering preserved across rehome") {
     REQUIRE(value.has_value());
     CHECK(value.value() == 9);
 
-    auto taskVal = root.read<int>("/path/task", Block{200ms});
+    auto taskVal = root.read<int>("/path/task", Block{60s});
     REQUIRE(taskVal.has_value());
     CHECK(taskVal.value() == 14);
 

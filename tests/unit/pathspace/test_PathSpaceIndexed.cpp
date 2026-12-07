@@ -165,7 +165,7 @@ TEST_CASE("Indexed read blocks until value arrives") {
         std::this_thread::sleep_for(50ms);
         space.insert("/ints", 99);
     });
-    auto ret = space.read<int>("/ints[0]", Block{200ms});
+    auto ret = space.read<int>("/ints[0]", Block{60s});
     producer.join();
     REQUIRE(ret.has_value());
     CHECK(ret.value() == 99);

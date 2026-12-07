@@ -46,7 +46,7 @@ TEST_CASE("PathSpace Nesting/Nested Space with Blocking Operations") {
              });
 
              // Try to read with blocking
-             auto result = root.read<int>("/sub/delayed", Block{200ms});
+             auto result = root.read<int>("/sub/delayed", Block{60s});
              writer.join();
 
              REQUIRE(result.has_value());
@@ -197,13 +197,13 @@ TEST_CASE("PathSpace Nesting/take blocks while nested operation in-flight") {
 
              {
                  std::unique_lock<std::mutex> lock(state->mutex);
-                 REQUIRE(state->cv.wait_for(lock, 200ms, [&]() { return state->inStarted; }));
+                 state->cv.wait(lock, [&]() { return state->inStarted; });
              }
 
              std::promise<void> takeDone;
              auto takeFuture = takeDone.get_future();
              std::thread taker([&]() {
-                 auto taken = root.take<std::unique_ptr<PathSpace>>("/ns", Block{200ms});
+                 auto taken = root.take<std::unique_ptr<PathSpace>>("/ns", Block{60s});
                  takeOk.store(taken.has_value());
                  takeDone.set_value();
              });

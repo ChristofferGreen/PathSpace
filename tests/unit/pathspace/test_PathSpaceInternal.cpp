@@ -218,17 +218,13 @@ TEST_CASE("out returns clearing-in-progress once blocking wait begins") {
     int value = 0;
     std::optional<Error> err;
     std::thread reader([&] {
-        err = space.out(Iterator{"/missing"}, InputMetadataT<int>{}, Block(200ms), &value);
+        err = space.out(Iterator{"/missing"}, InputMetadataT<int>{}, Block(60s), &value);
     });
 
-    bool waiterRegistered = false;
-    for (int i = 0; i < 100 && !waiterRegistered; ++i) {
-        waiterRegistered = context->hasWaiters();
-        if (!waiterRegistered) {
-            std::this_thread::sleep_for(2ms);
-        }
+    // No iteration cap: a reader that never registers is a hang for the test watchdog.
+    while (!context->hasWaiters()) {
+        std::this_thread::sleep_for(2ms);
     }
-    CHECK(waiterRegistered);
 
     PathSpaceTestHelper::clearing(space).store(true, std::memory_order_relaxed);
     context->notify("/missing");

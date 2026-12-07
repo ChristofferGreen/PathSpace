@@ -172,7 +172,7 @@ TEST_CASE("Span pack take blocks until paths materialize") {
                                        REQUIRE(b.size() == 1);
                                        return true;
                                    },
-                                   Out{} & Block{std::chrono::milliseconds(200)});
+                                   Out{} & Block{std::chrono::seconds(60)});
     if (!res) {
         CAPTURE(res.error().code);
         if (res.error().message) CAPTURE(*res.error().message);

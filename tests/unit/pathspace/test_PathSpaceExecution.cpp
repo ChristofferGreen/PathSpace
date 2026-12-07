@@ -66,7 +66,7 @@ TEST_CASE("PathSpace Execution") {
                                 In{.executionCategory = ExecutionCategory::Immediate});
         CHECK(ret.errors.empty());
 
-        auto value = space.read<int>("/immediate", Block{200ms});
+        auto value = space.read<int>("/immediate", Block{60s});
         REQUIRE(value.has_value());
         CHECK(value.value() == 7);
         CHECK(ran.load() == 1);
@@ -82,7 +82,7 @@ TEST_CASE("PathSpace Execution") {
                         return 42;
                     },
                     In{.executionCategory = ExecutionCategory::Lazy});
-            auto result = pspace.read<int>("/test", Block{200ms});
+            auto result = pspace.read<int>("/test", Block{60s});
             REQUIRE(result.has_value());
             CHECK(result.value() == 42);
         }

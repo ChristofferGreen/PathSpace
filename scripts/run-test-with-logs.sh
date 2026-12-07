@@ -284,6 +284,13 @@ mv "$TMP_LOG" "$FINAL_LOG"
 append_exit_banner "$FINAL_LOG" "$RC"
 append_log_manifest "failure" "$FINAL_LOG"
 echo "[test-runner] ${LABEL} failed (exit ${RC}). Log saved to: ${FINAL_LOG}" >&2
+if command -v grep >/dev/null 2>&1; then
+  # Name the failing test cases even when the failure is far from the end of the log.
+  if grep -q -E "(ERROR|FATAL ERROR): " "$FINAL_LOG"; then
+    echo "[test-runner] Failed assertions (with context):" >&2
+    grep -B 6 -A 4 -E "(ERROR|FATAL ERROR): " "$FINAL_LOG" | head -n 200 >&2
+  fi
+fi
 if command -v tail >/dev/null 2>&1; then
   echo "[test-runner] Last 40 log lines:" >&2
   tail -n 40 "$FINAL_LOG" >&2

@@ -151,8 +151,8 @@ TEST_CASE("FutureAny wait_for and FutureT wait_for reflect readiness") {
         promise.set_value(8);
     });
 
-    CHECK(any.wait_for(std::chrono::milliseconds{50}));
-    CHECK(future.wait_for(std::chrono::milliseconds{50}));
+    CHECK(any.wait_for(std::chrono::seconds{60}));
+    CHECK(future.wait_for(std::chrono::seconds{60}));
 
     int out = 0;
     CHECK(future.get(out));

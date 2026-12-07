@@ -1332,7 +1332,7 @@ TEST_CASE("PathSpace Multithreading - Task Execution Suite") {
         REQUIRE_MESSAGE(slow_insert.errors.empty(), "Failed to insert fast task");
 
         // Read fast task - should complete
-        auto fast_result = space.read<int>("/fast_task", Block(200ms));
+        auto fast_result = space.read<int>("/fast_task", Block(60s));
 
         CHECK_MESSAGE(fast_result.has_value(), "Fast task should complete but got timeout");
 

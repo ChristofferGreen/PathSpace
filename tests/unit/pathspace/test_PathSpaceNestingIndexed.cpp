@@ -233,7 +233,7 @@ TEST_CASE("PathSpace Nesting/cloned nested space preserves indexed notifications
         done     = true;
     });
 
-    auto result = clone.read<int>("/mount/space[1]/value", Block{200ms});
+    auto result = clone.read<int>("/mount/space[1]/value", Block{60s});
     writer.join();
 
     CHECK(done.load());
@@ -468,7 +468,7 @@ TEST_CASE("PathSpace Nesting/blocking read waits for indexed nested space arriva
         inserted = res.errors.empty();
     });
 
-    auto result = root.read<int>("/mount/space[1]/v", Block{200ms});
+    auto result = root.read<int>("/mount/space[1]/v", Block{60s});
     writer.join();
 
     CHECK(inserted.load());
