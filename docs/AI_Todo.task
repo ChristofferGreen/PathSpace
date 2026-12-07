@@ -2,154 +2,109 @@
 // Items for the removed UI, renderer, web server, inspector, distributed-mount and PathIO layers were dropped; see git history.
 
 task {
-  name: "Wait/Watch Semantics [EPIC]"
-  description: "Unify wait/notify semantics and read-blocking behavior under one coherent model, including glob watches, time-slicing, and backpressure guidance."
-  status: planned
-  priority: P1
-
-  task {
-    name: "Glob Watch Support [FEATURE]"
-    description: "Align wait/notify with WaitMap's glob semantics to unify blocking reads and notifications."
-    status: planned
-    priority: P1
-    acceptance_criteria: [
-      "Waiting on a glob path (e.g., \"/a/*/c\") wakes on matching concrete notifications.",
-      "Existing glob tests are extended or mirrored to cover WatchRegistry paths.",
-      "No deadlocks or self-wake races; loop=5 remains green."
-    ]
-    steps: [
-      "Index glob waiters efficiently; avoid O(N) scans.",
-      "Use the same registry for concrete and glob waiters in PathSpace::out.",
-      "Mirror 'Path Pattern Matching' tests for WatchRegistry."
-    ]
-    risks: [
-      "Performance regressions if naive scanning; keep short critical sections."
-    ]
-  }
-
-  task {
-    name: "Unify Wait/Watch [CONCURRENCY]"
-    description: "Reduce mental overhead by having a single authoritative abstraction for waiters (glob and concrete)."
-    status: planned
-    priority: P2
-    acceptance_criteria: [
-      "A single abstraction governs waiters; glob/concrete behaviors documented and tested.",
-      "No functional regressions; loop=5 remains green; performance notes updated."
-    ]
-  }
-
-  task {
-    name: "Configurable Block Time [FEATURE]"
-    description: "Make the per-iteration wait slice tunable to reduce latency variance."
-    status: planned
-    priority: P2
-    acceptance_criteria: [
-      "Out options expose a slice duration with a sensible default.",
-      "Tests cover small and larger slices; timeout bounds are respected."
-    ]
-    steps: [
-      "Add waitSliceMs (or equivalent) to Out options.",
-      "Thread through PathSpace::out loop; respect deadline math.",
-      "Update docs and examples."
-    ]
-  }
-
-}
-
-task {
-  name: "Allocator Coverage [EPIC]"
-  description: "A custom memory resource currently covers tree entries (children map nodes, long keys) and payload byte buffers only. Extend it to the remaining allocations. Guide: docs/AI_Allocators.md."
-  status: planned
-  priority: P3
-
-  task {
-    name: "Node Objects and POD Lanes on the Resource [FEATURE]"
-    description: "Node objects (global free list, about 2 KB each), PodPayload lanes, NodeData type/task/future deques, task control blocks and the wait registry still allocate from the global heap."
-    status: planned
-    priority: P3
-    acceptance_criteria: [
-      "A counting resource sees every allocation made on behalf of a space, or the remaining ones are listed in docs/AI_Allocators.md with a reason.",
-      "No regression in instructions, cycles or RSS in an interleaved A/B run (method in docs/Optimization.md)."
-    ]
-    risks: [
-      "Covering Node itself needs a custom deleter on unique_ptr<Node>."
-    ]
-  }
-
-  task {
-    name: "Allocation Failure as Error [API]"
-    description: "std::bad_alloc or an exhausted resource propagates as an exception; PathSpace does not translate it to Error."
-    status: planned
-    priority: P3
-  }
-}
-
-task {
-  name: "Bench Scenario Names Match What Runs [BENCH]"
-  description: "clampSize(0, scale) returns 1, so every PathSpaceBench scenario, including Wide tree, runs as a nested chain."
-  status: planned
-  priority: P2
-}
-
-task {
-  name: "Failed Execution Blocks Its Node [BUG]"
-  description: "Known gap T3 (docs/State_Machine_Audit.md): a failed task execution stays at the front of its node and blocks reads until Timeout. A pending test for it is currently skipped."
+  name: "Alpaca Silent Data Loss and Integer Decode Failures [BUG]"
+  description: "Found while building the reflection codec (docs/Plan_Reflection_Serialization.md). In the default Alpaca build: a struct whose first member is std::optional encodes to zero bytes and reads back as T{}; 32-bit values >= 2^28 (UINT32_MAX) and 64-bit unsigned values >= 2^56 fail to decode with a size mismatch; INT_MIN overflows on negation and encodes garbage; some nested aggregates fail Alpaca's field counting."
   status: planned
   priority: P1
   acceptance_criteria: [
-    "A failed execution is surfaced as an Error to the reader and does not permanently block the node.",
-    "The skipped test is enabled and passes in the loop-5 run and under TSan."
+    "Each case has a doctest in the default build that round-trips the value or rejects the type at compile time with a clear diagnostic.",
+    "No silent data loss: a type that cannot round-trip is refused, never stored as T{}.",
+    "Wire format stays readable for existing undo savefiles, or the format change is versioned and documented."
   ]
 }
 
 task {
-  name: "PathView Permission::execute and CapacityExceeded [CLEANUP]"
-  description: "PathView never checks Permission::execute, and Error::Code::CapacityExceeded exists but nothing in src/ returns it. Decide to implement or remove each."
+  name: "Allocator Coverage Cycles Regression [PERF]"
+  description: "Moving Node objects, NodeData and POD lanes onto the space's resource and adding OutOfMemory checkpoints cost +2.6% cycles and +0.7% instructions in PathSpaceBench (docs/Optimization.md). Suspects: larger lane objects that now store their resource, the Node allocation path, and child creation as lookup-then-insert."
   status: planned
   priority: P2
+  acceptance_criteria: [
+    "Interleaved A/B against 880dfaa1's parent shows no cycles regression, or the remaining cost is measured and accepted in docs/Optimization.md."
+  ]
+}
+
+task {
+  name: "Wait/Watch Follow-ups [CONCURRENCY]"
+  description: "Leftovers from the Wait/Watch epic (glob waiter index, single blocking loop)."
+  status: planned
+  priority: P2
+
+  task {
+    name: "Trellis Multi-Source Wait [PERF]"
+    description: "PathSpaceTrellis still re-polls its sources in 1 ms slices; it needs a wait that wakes on any of several sources."
+    status: planned
+    priority: P2
+  }
+
+  task {
+    name: "Reads Treat ** as One Component [BUG]"
+    description: "Glob waits match ** as zero or more components, but glob reads still treat it as a single component, so a read and its wait disagree on what matches."
+    status: planned
+    priority: P2
+  }
+
+  task {
+    name: "Read All Matches [FEATURE]"
+    description: "There is no read that returns every value matching a glob; callers read one match at a time."
+    status: planned
+    priority: P3
+  }
+
+  task {
+    name: "Reclaim Wait-Trie Nodes [CLEANUP]"
+    description: "Nodes in the waiter trie are only freed by clear(); long-lived spaces with churning glob waits keep empty nodes."
+    status: planned
+    priority: P3
+  }
+}
+
+task {
+  name: "Symlink Follow-ups [FEATURE]"
+  description: "Gaps left by the first symlink implementation (docs/Plan_Symlinks.md)."
+  status: planned
+  priority: P3
+  steps: [
+    "visit, the JSON exporter and UndoableSpace history/persistence do not show, follow or record links.",
+    "A blocking span-pack take resolves its lanes once and does not re-resolve when links change while it waits.",
+    "A blocked read forwarded through PathView keeps the path the view resolved; a link created between the view's permission check and the forwarded operation is not re-checked.",
+    "The 'a link never hides data' check is best effort against a concurrent insert at the same path.",
+    "Link resolution in in(), link() and unlink() run outside the bad_alloc -> OutOfMemory guard."
+  ]
+}
+
+task {
+  name: "Reflection Codec Rollout [TECHDEBT]"
+  description: "An opt-in C++26 reflection codec (PATHSPACE_REFLECTION_SERIALIZATION, default OFF) produces Alpaca-identical bytes and is 3-37x faster. Plan and default-flip triggers: docs/Plan_Reflection_Serialization.md."
+  status: planned
+  priority: P3
+  steps: [
+    "Add a CI job building with the option ON (GCC 16 on ubuntu-26.04 via apt g++-16), with a 5-loop and TSan.",
+    "Cover std::map/set, variant, tuple, chrono, unique_ptr and C arrays in the codec, each with golden-byte tests.",
+    "Flip the default only when Apple clang ships P2996, both CI images ship a reflection-capable compiler, and the ON build has been clean in CI for a release cycle.",
+    "Later: use P3394 annotations for schema evolution."
+  ]
+}
+
+task {
+  name: "Standalone PathView Executions [FEATURE]"
+  description: "A PathView that is not mounted in a PathSpace cannot run executions inserted through it."
+  status: planned
+  priority: P3
+}
+
+task {
+  name: "GCC Warning Cleanup [CLEANUP]"
+  description: "The Linux GCC build prints many -Wshadow and -Wmissing-field-initializers warnings from production headers and a few -Wunused-result warnings in tests. PATHSPACE_WERROR is only enabled on macOS CI."
+  status: planned
+  priority: P3
+  acceptance_criteria: [
+    "GCC build is warning-free and CI enables -DPATHSPACE_WERROR=ON on Linux too."
+  ]
 }
 
 task {
   name: "Require CI Checks in Branch Protection [CI]"
-  description: "ci.yml (macOS build matrix and loop-stability) and tsan.yml exist, but the first GitHub run has not been observed and the checks are not required by branch protection. Repository setting, maintainer action."
+  description: "CI is green on master (ci.yml: Linux GCC, macOS -Werror, loop-stability). master has no branch protection. Requiring checks would reject direct pushes to master, so it implies a PR-based workflow. Awaiting maintainer decision. The nightly tsan.yml workflow is disabled; TSan runs locally via ./scripts/compile.sh --tsan --test."
   status: planned
   priority: P2
 }
-
-task {
-  name: "Adopt std::serialization when available [TECHDEBT]"
-  description: "Track the standard C++ serialization facility and plan migration away from Alpaca/manual serializers once compilers ship stable support."
-  status: planned
-  priority: P3
-
-  acceptance_criteria: [
-    "Evaluate compiler support for std::serialization (Networking/Serialization TS or subsequent standard)",
-    "Prototype migrating NodeData serialization to the standard facility without regressing performance",
-    "Document migration plan and compatibility strategy for older compilers"
-  ]
-
-  steps: [
-    "Monitor WG21 progress; update this task when serialization ships in mainstream toolchains",
-    "Draft migration checklist (feature flags, fallback to Alpaca)",
-    "Run benchmarks comparing standard serialization vs current implementation"
-  ]
-}
-
-task {
-  name: "PathSpace Symlinks Support [FEATURE]"
-  description: "Introduce symlink-like aliases so nodes can appear under multiple paths, enabling observability mirrors and flexible mounts."
-  status: planned
-  priority: P3
-
-  acceptance_criteria: [
-    "Design and document symlink semantics (creation, resolution, loop detection)",
-    "Implement symlink storage/resolution in PathSpace with capability checks",
-    "Demonstrate mirroring of diagnostics paths via symlinks"
-  ]
-
-  steps: [
-    "Draft symlink design doc covering lifecycle and security",
-    "Prototype symlink nodes and resolver in PathSpace"
-  ]
-}
-

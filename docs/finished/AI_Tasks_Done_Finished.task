@@ -221,3 +221,59 @@ task {
   status: completed
   priority: P2
 }
+
+task {
+  name: "Wait/Watch Semantics [EPIC]"
+  description: "Glob waiters are indexed in the wait trie by literal prefix and matched by an NFA (** = zero or more components); one blocking loop (PathSpace::blockUntil) serves out() and span packs; notify cost with 1,000 unrelated glob waiters fell from ~70 us to ~0.16 us. A per-call wait slice was deliberately not added (rationale in docs/AI_Architecture.md)."
+  status: completed
+  priority: P1
+}
+
+task {
+  name: "Failed Execution Blocks Its Node [BUG]"
+  description: "Failed executions surface as Error::Code::ExecutionFailed; take removes the failed entry and notifies; glob reads report it; BoundedPathSpace counts it. Gap T3 closed."
+  status: completed
+  priority: P1
+}
+
+task {
+  name: "PathView Permission::execute and CapacityExceeded [CLEANUP]"
+  description: "PathView::in requires execute+write for executions; BoundedPathSpace returns CapacityExceeded."
+  status: completed
+  priority: P2
+}
+
+task {
+  name: "Load-Independent Tests and Green GitHub CI [TESTS]"
+  description: "CPU-counter watchdog in tests/test_main.cpp replaces wall-clock limits; short deadlines on waits that must succeed removed; #define private public replaced by SP::Testing::PrivateAccess; GCC build fixed; two span-pack lane races fixed (P5, P6 in docs/State_Machine_Audit.md). CI green on all three jobs."
+  status: completed
+  priority: P1
+}
+
+task {
+  name: "Allocator Coverage [EPIC]"
+  description: "Node objects, NodeData and PodPayload lanes allocate from the space's resource; steady-state insert/read/take of small values makes zero global-heap allocations (PathSpaceHeapTests). Remaining global allocations listed in docs/AI_Allocators.md. bad_alloc is reported as Error::Code::OutOfMemory with the space left unchanged (fault-injection sweep tests). Cycles regression tracked as a follow-up."
+  status: completed
+  priority: P3
+}
+
+task {
+  name: "Bench Scenario Names Match What Runs [BENCH]"
+  description: "Wide tree, Deep chain and Nested fanout now build what their names say; baselines in docs/Optimization.md."
+  status: completed
+  priority: P2
+}
+
+task {
+  name: "PathSpace Symlinks Support [FEATURE]"
+  description: "link/unlink/readLink with LinkLoop, LinkDepthExceeded and DanglingLink errors; per-space link table resolved on entry; waits follow links; PathView re-checks permissions on the resolved path; diagnostics mirror demo. Design in docs/Plan_Symlinks.md."
+  status: completed
+  priority: P3
+}
+
+task {
+  name: "Adopt std::serialization when available [TECHDEBT]"
+  description: "Evaluated 2026-12-07: there is no std::serialization; C++26 reflection (P2996) is available in GCC 16 only. Codec isolated behind serialization.hpp; opt-in reflection codec with Alpaca-identical bytes landed behind PATHSPACE_REFLECTION_SERIALIZATION. Plan in docs/Plan_Reflection_Serialization.md; rollout tracked separately."
+  status: completed
+  priority: P3
+}
