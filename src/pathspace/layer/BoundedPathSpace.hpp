@@ -11,12 +11,12 @@ namespace SP {
 
 // Non-templated bounded wrapper: limits queue length per path.
 // - On insert: if count >= maxItems, pop oldest entries of the same type (via out with doPop) until space; if pop fails (type mismatch), the insert is dropped
-//   and the failure is reported in InsertReturn::errors. A pop that finds the queue empty means the
+//   and reported as CapacityExceeded in InsertReturn::errors (the message names the eviction error). A pop that finds the queue empty means the
 //   queue was drained behind the wrapper (through the backing space): the count is reset and the
 //   insert proceeds.
 // - Counts are kept per queue: "/q" and "/q[1]" address the same queue.
 //   Eviction needs a type that can be serialized and deserialized (the caller's value is restored
-//   after the pop); other types are rejected with NotSupported once the queue is full.
+//   after the pop); other types are rejected with CapacityExceeded once the queue is full.
 // - On out/take (doPop): the count is decremented when a value is popped (a take of a failed
 //   execution reports ExecutionFailed and also removes the entry, so it is counted as well).
 // - Reads without pop leave the count unchanged.
@@ -51,8 +51,9 @@ public:
             needsEviction = this->counts[p] >= this->maxItems;
         }
         if (needsEviction && !(data.metadata.serialize && data.metadata.deserialize)) {
-            return {.errors = {Error{Error::Code::NotSupported,
-                                     "BoundedPathSpace cannot evict entries to insert a type that cannot be restored"}}};
+            return {.errors = {Error{Error::Code::CapacityExceeded,
+                                     "BoundedPathSpace dropped the insert: queue is full and entries cannot be evicted "
+                                     "for a type that cannot be restored"}}};
         }
 
         // Pop until there is room (same type only).
@@ -73,7 +74,7 @@ public:
                 }
                 // Type mismatch or other failure: the queue stays full, so the insert is dropped.
                 // Report it; an empty InsertReturn would look like "nothing to insert".
-                return {.errors = {Error{err->code,
+                return {.errors = {Error{Error::Code::CapacityExceeded,
                                          "BoundedPathSpace dropped the insert: queue is full and eviction failed ("
                                              + err->message.value_or("no detail") + ")"}}};
             }

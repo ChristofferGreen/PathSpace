@@ -389,15 +389,15 @@ PathSpace has no global flow control: producers are never blocked by `insert`, a
 - **Node queues are unbounded.** Each node is a FIFO of values and executions (`NodeData`, or the lock-free `PodPayload` lane for POD types). `insert` appends and returns immediately ("Inserts do not block" in "Blocking"); a slow consumer just makes the queue longer. `take` pops from the front; `read` leaves it. Nothing caps the number of pending entries.
 - **Consumers wait, producers do not.** A blocking `read`/`take` on an empty node waits on the `WaitMap` until a notification or its timeout (`Timeout`). There is no symmetric wait for "queue has room".
 - **Task queue.** Executions are scheduled on a `TaskPool` (`src/pathspace/task/TaskPool.*`): an unbounded `std::queue` of weak task pointers served by a fixed number of workers (`std::thread::hardware_concurrency()` for the default pool, at least one). A burst of `Immediate` executions queues behind busy workers; submission only fails once the pool is shutting down. `Lazy` executions are queued only when a reader asks for the result. Pass your own executor (or a pool of a different size) to a `PathSpace` to isolate heavy producers; a task that blocks inside a worker on a read occupies that worker until it returns.
-- **Opt-in bound: `BoundedPathSpace`** (`src/pathspace/layer/BoundedPathSpace.hpp`) wraps a backing space and caps the queue length per path (indexed spellings such as `/q[1]` share the count of `/q`). It never blocks the producer and never fails because the queue is full; instead it drops the oldest entry (drop-oldest, latest wins):
-  - When the count has reached `maxItems` (minimum 1) an insert pops the oldest value of the same type and then appends the new one. Only types with both a serializer and a deserializer can be evicted; others are rejected with `NotSupported` once the queue is full.
-  - If the front entry has another type the insert is dropped and the failure is reported in `InsertReturn::errors` (the old data stays).
+- **Opt-in bound: `BoundedPathSpace`** (`src/pathspace/layer/BoundedPathSpace.hpp`) wraps a backing space and caps the queue length per path (indexed spellings such as `/q[1]` share the count of `/q`). It never blocks the producer; when the queue is full it drops the oldest entry (drop-oldest, latest wins) and only fails the insert with `CapacityExceeded` when it cannot make room:
+  - When the count has reached `maxItems` (minimum 1) an insert pops the oldest value of the same type and then appends the new one. Only types with both a serializer and a deserializer can be evicted; others are rejected with `CapacityExceeded` once the queue is full.
+  - If the front entry has another type the insert is dropped and reported as `CapacityExceeded` in `InsertReturn::errors`; the message names the eviction error. The old data stays.
   - If eviction finds the queue empty (someone drained it through the backing space) the count resets and the insert proceeds.
   - Pops through the wrapper (`take`) decrement the count; plain reads do not.
   - Counts live in the wrapper, not in the backing space, so writers that bypass the wrapper make the count stale until it resynchronises as described above.
   Choose it for telemetry/event streams where the newest data matters more than completeness; keep unbounded queues (and apply your own back pressure, for example by waiting on a result path) when every item must be processed.
 - **History retention** is bounded separately (`HistoryOptions` / `JournalState::RetentionPolicy`, `maxEntries`/`maxBytes`, `0` means unlimited). It trims undo entries, not live queues.
-- **Mitigations in practice:** wrap hot queues in `BoundedPathSpace`; give heavy work its own `TaskPool`; consume with `take` rather than `read` so entries are released; `Error::Code::CapacityExceeded` is reserved for future hard limits and is not returned anywhere today.
+- **Mitigations in practice:** wrap hot queues in `BoundedPathSpace`; give heavy work its own `TaskPool`; consume with `take` rather than `read` so entries are released; check inserts into a `BoundedPathSpace` for `Error::Code::CapacityExceeded`, the code for "the queue is full and the insert was dropped" (it is not returned anywhere else).
 - Tests: `tests/unit/layer/test_BoundedPathSpace.cpp`, `tests/unit/layer/test_BoundedPathSpaceCounts.cpp`; task pool behaviour in `tests/unit/task/test_TaskPool.cpp`.
 
 ## Allocator integration
@@ -444,7 +444,6 @@ Every failure reaches the caller as an `Error` (`src/pathspace/core/Error.hpp`) 
 - `UnknownError`: an execution is not finished yet ("Task is not completed"), or the task expired before its result was copied.
 - `ExecutionFailed`: the front execution's callable threw. Returned immediately even by blocking calls; `take` removes the failed entry, `read` leaves it (see "Task exceptions").
 - `Timeout`: a blocking call ran out of time. It is also used for "Shutting down while waiting for data" and "PathSpace clearing in progress", so check the message when the distinction matters.
-- `CapacityExceeded` exists in the enum but nothing in `src/` produces it yet; see "Backpressure & Queue Limits".
 Non-blocking calls return the first error; blocking calls retry on every notification and return `Timeout` at the deadline, discarding the last underlying error. The exception is `ExecutionFailed`, which a blocking call returns at once. Tests: `tests/unit/pathspace/test_PathSpaceRead.cpp`, `tests/unit/core/test_NodeDataDeserializeEdges.cpp`.
 
 ### Shutdown behaviour
@@ -459,8 +458,8 @@ Non-blocking calls return the first error; blocking calls retry on every notific
 A few `const_cast`s are deliberate; each has one documented home:
 - `read`/`peek` style calls are `const` but go through the virtual `out`, which may start a lazy task or register a waiter. They are logically const (they never change the visible data), which is why `PathSpaceBase::read` casts `this` to call `out`.
 - `spanPackConst`/`spanPackMut` are `const` in the `PathSpaceBase` interface; `Leaf::mutableRoot()` is the single place that casts the root away because the lookup helpers take a non-const `Node&`.
-- `InputData` stores the caller's object as `void*` (type erasure for the shared insert/read signature). Insert paths must treat it as read-only. `BoundedPathSpace::in` is the one exception: while evicting old entries it pops into the caller's object and restores it from a serialized copy, so it only evicts for types that have both `serialize` and `deserialize` hooks and otherwise rejects the insert with `NotSupported` (covered by a test).
-- `BoundedPathSpace` keeps one count per queue (`/q` and `/q[1]` share it). When an eviction finds the queue empty the queue was drained through the backing space: the count is reset and the insert proceeds. When an eviction fails for another reason (the queue is full of a different type) the insert is dropped and the failure is reported in `InsertReturn::errors`.
+- `InputData` stores the caller's object as `void*` (type erasure for the shared insert/read signature). Insert paths must treat it as read-only. `BoundedPathSpace::in` is the one exception: while evicting old entries it pops into the caller's object and restores it from a serialized copy, so it only evicts for types that have both `serialize` and `deserialize` hooks and otherwise rejects the insert with `CapacityExceeded` (covered by a test).
+- `BoundedPathSpace` keeps one count per queue (`/q` and `/q[1]` share it). When an eviction finds the queue empty the queue was drained through the backing space: the count is reset and the insert proceeds. When an eviction fails for another reason (the queue is full of a different type) the insert is dropped and reported as `CapacityExceeded` in `InsertReturn::errors`.
 - `PathSpaceBase::getNotificationSink` is non-const: it lazily creates the sink that refers back to the owning space.
 
 ## Views
@@ -481,7 +480,7 @@ Concurrency and notifications:
 ### View API, invariants and examples
 **`PathView`** (`src/pathspace/layer/PathView.hpp`)
 - Constructed as `PathView(backingSpace, permission, root = "")`; `permission` is `std::function<Permission(Iterator const&)>` returning `{read, write, execute}`.
-- Invariants: the callback sees the path as the caller spelled it (before `root` is prepended). `in` needs `write`, `out` (read/take/peek) needs `read`; a denied call returns `InvalidPermissions` (inserts report it in `InsertReturn::errors`). `execute` is part of the struct but the view does not check it. A non-empty `root` is prepended to every forwarded path. `visit` maps the view's root to the backing root, drops entries outside `root`, and skips subtrees the callback denies for reading.
+- Invariants: the callback sees the path as the caller spelled it (before `root` is prepended). `in` needs `write`, and inserting an execution (a callable, eager or lazy) needs `execute` as well; `out` (read/take/peek) needs `read`, also for the result of an execution (a read that starts a lazy execution someone else inserted only needs `read`). A denied call returns `InvalidPermissions` (inserts report it in `InsertReturn::errors`) and forwards nothing, so a denied execution is never scheduled. A standalone view has no executor of its own: executions inserted through it run only once the view is mounted under a space that has one. A non-empty `root` is prepended to every forwarded path. `visit` maps the view's root to the backing root, drops entries outside `root`, and skips subtrees the callback denies for reading.
 - Example (`tests/unit/layer/test_PathView.cpp`, suite `layer.path_view`):
   ```cpp
   auto backing = std::make_shared<PathSpace>();
@@ -492,6 +491,7 @@ Concurrency and notifications:
   view.insert("/allow/value", 42);   // stored at /root/allow/value in `backing`
   view.insert("/deny/value", 7);     // InvalidPermissions
   ```
+- Execute checks: `tests/unit/layer/test_PathView.cpp` ("PathView requires execute permission to insert an execution", "PathView forwards an execution when execute is granted").
 - Further coverage: `tests/unit/layer/test_PathViewCoverage.cpp` (missing backing space, root filtering, visit filtering, join/strip normalization).
 
 **`PathAlias`** (`src/pathspace/layer/PathAlias.hpp`)

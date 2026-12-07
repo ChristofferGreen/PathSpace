@@ -136,7 +136,9 @@ TEST_CASE("BoundedPathSpace rejects on type mismatch and preserves existing data
     BoundedPathSpace bounded{backing, 1};
 
     bounded.in(Iterator{"/queue"}, InputData{std::string{"old"}});
-    bounded.in(Iterator{"/queue"}, InputData{TestEvent{99}}); // should fail to pop string, drop insert
+    auto dropped = bounded.in(Iterator{"/queue"}, InputData{TestEvent{99}}); // should fail to pop string, drop insert
+    REQUIRE_FALSE(dropped.errors.empty());
+    CHECK(dropped.errors.front().code == Error::Code::CapacityExceeded);
 
     auto s = backing->take<std::string>("/queue");
     REQUIRE(s.has_value());
@@ -172,7 +174,7 @@ TEST_CASE("BoundedPathSpace refuses to evict for a type it cannot restore and ke
     auto ret = bounded.in(Iterator{"/queue"}, InputData{second}); // full: would need to evict
 
     REQUIRE_FALSE(ret.errors.empty());
-    CHECK(ret.errors.front().code == Error::Code::NotSupported);
+    CHECK(ret.errors.front().code == Error::Code::CapacityExceeded);
     CHECK(second.get() == secondRaw); // the caller still owns its object
     CHECK(backing->take<std::unique_ptr<PathSpace>>("/queue").has_value()); // the first entry survived
 }

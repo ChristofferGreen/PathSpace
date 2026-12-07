@@ -43,6 +43,11 @@ auto PathView::in(Iterator const& path, InputData const& data) -> InsertReturn {
     if (!perm.write) {
         return InsertReturn{.errors = {Error{Error::Code::InvalidPermissions, "Write permission denied for path: " + path.toString()}}};
     }
+    // Inserting a callable schedules code to run (immediately, or on the first read for lazy
+    // executions), so it also needs execute. Reading an execution's result only needs read.
+    if (data.metadata.dataCategory == DataCategory::Execution && !perm.execute) {
+        return InsertReturn{.errors = {Error{Error::Code::InvalidPermissions, "Execute permission denied for path: " + path.toString()}}};
+    }
 
     // If we have a root path, prepend it
     Iterator fullPath = root.empty() ? path : Iterator{root + "/" + path.toString()};

@@ -55,6 +55,50 @@ TEST_CASE("PathView in/out respect root prefix and permissions") {
     CHECK(errDenied->code == Error::Code::InvalidPermissions);
 }
 
+TEST_CASE("PathView requires execute permission to insert an execution") {
+    auto backing = std::make_shared<PathSpace>();
+    auto perms   = [](Iterator const& iter) -> Permission {
+        bool const mayExecute = iter.toStringView().starts_with("/jobs");
+        return Permission{.read = true, .write = true, .execute = mayExecute};
+    };
+    PathView view(backing, perms);
+
+    // A plain value only needs write.
+    CHECK(view.insert("/data/value", 1).errors.empty());
+
+    // A callable needs execute as well, eager or lazy; the denied task is never scheduled.
+    auto denied = view.insert("/data/job", [] { return 2; });
+    REQUIRE_FALSE(denied.errors.empty());
+    CHECK(denied.errors.front().code == Error::Code::InvalidPermissions);
+    CHECK(denied.nbrTasksInserted == 0);
+    auto deniedLazy = view.insert("/data/job", [] { return 2; }, In{.executionCategory = ExecutionCategory::Lazy});
+    REQUIRE_FALSE(deniedLazy.errors.empty());
+    CHECK(deniedLazy.errors.front().code == Error::Code::InvalidPermissions);
+    CHECK_FALSE(backing->read<int>("/data/job").has_value());
+
+}
+
+TEST_CASE("PathView forwards an execution when execute is granted") {
+    // A standalone view has no executor of its own; mounted, it schedules on the parent's.
+    PathSpace parent;
+    auto      backing = std::make_shared<PathSpace>();
+    auto      view    = std::make_unique<PathView>(backing, [](Iterator const&) { return Permission{}; });
+    auto*     viewRaw = view.get();
+    REQUIRE(parent.insert("/view", std::move(view)).errors.empty());
+
+    auto inserted = viewRaw->insert("/jobs/job", [] { return 3; });
+    REQUIRE(inserted.errors.empty());
+    CHECK(inserted.nbrTasksInserted == 1);
+
+    // Wait on the task's own future (no wall-clock wait), then read the result through the view.
+    auto future = backing->read("/jobs/job");
+    REQUIRE(future.has_value());
+    future->wait();
+    auto result = viewRaw->read<int>("/jobs/job");
+    REQUIRE(result.has_value());
+    CHECK(*result == 3);
+}
+
 TEST_CASE("PathView visit remaps prefix and filters by permission") {
     struct ScriptedVisitSpace : PathSpace {
         std::vector<PathEntry> entries;
