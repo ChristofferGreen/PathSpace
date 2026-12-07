@@ -231,6 +231,19 @@ code change), `open-decision` (test written and skipped; needs a maintainer deci
 - Status: fixed.
 - Fix: the latch and the sleep are removed.
 
+### P5 - A blocking `spanPackMut` failed while a pack insert was half done
+- What: only minimal takes captured their lanes under `packInsertMutex`. A plain take could
+  resolve the lanes after a concurrent pack insert created the nodes but before it installed the
+  payloads ("POD fast path unavailable") or published every lane ("Span lengths mismatch", which
+  only retried for about 2 ms). Neither error is "no data yet", so a blocking take returned the
+  error instead of waiting (seen on a loaded Linux CI runner).
+- Test: `tests/unit/pathspace/test_PathSpacePodFastpathSpanPack.cpp`,
+  `Span pack take blocks until data available`.
+- Status: fixed.
+- Fix: every `spanPackMut` attempt captures its lanes under `packInsertMutex` (released before
+  the callback and before the retry sleep), so it sees a pack insert either not at all or fully
+  published.
+
 ## Layers (`src/pathspace/layer`)
 
 ### L1 - Snapshot worker retried a failing rebuild in a tight loop

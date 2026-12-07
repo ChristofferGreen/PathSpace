@@ -1280,10 +1280,11 @@ auto Leaf::spanPackMut(std::span<const std::string> paths,
     std::optional<Error> lastError;
 
     for (int attempt = 0; attempt < MaxAttempts; ++attempt) {
-        std::unique_lock<std::mutex> packLock;
-        if (options.isMinimal) {
-            packLock = std::unique_lock<std::mutex>(this->packInsertMutex);
-        }
+        // Capture every lane under the pack-insert lock so a concurrent pack insert is seen either
+        // not at all or fully published: otherwise a reader can catch a lane whose payload is not
+        // installed yet or lanes of different lengths, and a blocking take fails instead of
+        // waiting. The lock is released before the user callback runs.
+        std::unique_lock<std::mutex> packLock(this->packInsertMutex);
         std::vector<RawMutSpan>            spans(paths.size());
         std::vector<std::shared_ptr<void>> keepers(paths.size());
         std::vector<std::size_t>           heads(paths.size());
@@ -1343,9 +1344,7 @@ auto Leaf::spanPackMut(std::span<const std::string> paths,
                 return std::unexpected(Error{Error::Code::NoObjectFound, "No data available"});
             }
 
-            if (packLock.owns_lock()) {
-                packLock.unlock();
-            }
+            packLock.unlock();
             auto result = fn(std::span<RawMutSpan const>(spans.data(), spans.size()));
             if (result.error) {
                 return std::unexpected(*result.error);
@@ -1374,6 +1373,7 @@ auto Leaf::spanPackMut(std::span<const std::string> paths,
         if (lastError->code == Error::Code::InvalidType
             && lastError->message == std::optional<std::string>{"Span lengths mismatch"}
             && attempt < MaxAttempts - 1) {
+            packLock.unlock();
             std::this_thread::sleep_for(std::chrono::microseconds(200));
             continue;
         }
