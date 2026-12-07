@@ -28,6 +28,7 @@ cmake --build build-release -j
 | 2026-11-13 | `parallel_node_hash_map` submaps 12 -> 4, with the `getOrCreateChild` shard-lock fix | Kept (instructions 20.4G -> 0.9G, RSS 453 MB -> 6.7 MB on the 400-insert run) |
 | 2026-11-13 | `std::pmr` children map and `SlidingBuffer` (default resource) | Kept (no measurable cost once nodes are small; see below) |
 | 2026-11-13 | Custom memory resources (pool, monotonic arena) vs default | No significant difference in the hierarchy benchmark; arena frees nothing before release |
+| 2026-12-07 | Glob waiters indexed in the wait trie, one blocking loop | Kept (notify with 1,000 unrelated glob waiters 68 us -> 0.16 us; concrete notify about 1.6x cheaper; hierarchy bench -4% instructions) |
 | 2026-01-31 | Snapshot array-backed trie (bench-only) | Not adopted: reads ~100x faster, but build 3-5x slower, so total is worse |
 
 Raw notes for each experiment follow. Entries marked "debug build" or "single run" predate the recipe above.
@@ -167,6 +168,22 @@ Raw notes for each experiment follow. Entries marked "debug build" or "single ru
   - Nested chain: build 205.07 ms, read 0.06 ms, total 205.13 ms
   - Nested fanout: build 104.86 ms, read 0.04 ms, total 104.90 ms
 - Result: Snapshot array has dramatically faster reads but substantially higher build time; total time is worse with the current snapshot build path at this cap.
+
+### 2026-12-07 — Wait/notify: glob waiters in the trie, one blocking loop
+- Change: glob waiters moved from a flat map (scanned with `match_paths` on every notify) into the node of their literal prefix in the wait trie; trie lookups use `std::string_view` instead of building a `std::string` per component; notify signals entries during the walk instead of collecting them into vectors; a `Guard` gets its entry from `wait()` instead of a second registry lookup.
+- Setup: Apple Silicon, shared and loaded machine; Release build, master (`f71ec616`) and the change built in the same session and run alternately, twice each. Instructions and cycles from `/usr/bin/time -l`.
+- **Hierarchy benchmark** (`PathSpaceBench --runs 10 --warmup 1 --scale 1.0`, no waiters involved): instructions 7.22G / 7.24G (master) vs 6.93G / 6.93G (new), cycles 2.57G / 2.56G vs 2.44G / 2.56G, peak RSS 98.9 MB vs 99.2-99.6 MB. Scenario wall times moved within their run-to-run spread.
+- **Wait/notify micro-benchmark** (ad hoc, not in the repo: a `WaitMap` with registered waiters receiving 16 rotating concrete notifications on `/hot/<i>/v`, plus blocking `take` ping-pong between two threads on a concrete and a glob path):
+
+| | master | new |
+|---|---|---|
+| notify, 1,000 glob + 1,000 concrete waiters elsewhere | 67.7 / 70.2 us | 0.16 / 0.16 us |
+| notify, 1,000 concrete waiters elsewhere | 347 / 324 ns | 180 / 215 ns |
+| process instructions (1,000 glob run, 200k notifies) | 115.3G / 115.4G | 4.26G / 4.25G |
+| process instructions (concrete run, 2M notifies) | 9.89G / 9.89G | 7.55G / 7.57G |
+| blocking ping-pong, concrete / glob path | 12.7-13.3 / 17.0-17.4 us | 12.0-13.4 / 17.0-18.5 us |
+
+- The ping-pong round trip is dominated by thread wake-up and did not change. The glob speedup is the removed O(number of glob waiters) scan (each candidate also built log strings and ran `match_paths`).
 
 ### 2026-11-13 — Node size, `std::pmr` containers and custom memory resources
 - Setup: Apple Silicon, shared and heavily loaded machine (wall-clock numbers swung 10x between identical runs, swap in use). Wall time is therefore not trusted; instructions retired, cycles and peak RSS come from `/usr/bin/time -l` and agree between repeats. Every comparison below ran back to back in one session; master and the new build were each measured twice.
