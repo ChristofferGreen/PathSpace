@@ -3,7 +3,7 @@
 Index of planning documents. There are no active plans at the moment; the work tracked here has shipped and is archived under `docs/finished/`.
 
 ## Active Plans
-None. Add new plan documents to `docs/` and list them here with a one-line priority note.
+- `Plan_Symlinks.md` — symlink semantics and API (implemented; follow-ups listed under "Limitations").
 
 ## Archived Plans (`docs/finished/`)
 - Core: `Plan_PathSpace_Finished.md`, `Plan_PathSpaceMinimalCore_Finished.md`, `Plan_PathSpace_POD_FastPath.md`, `Plan_PathSpaceTrellis_Finished.md`, `Plan_PathSpace_FanIn_Abandoned.md`

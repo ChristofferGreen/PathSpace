@@ -44,6 +44,7 @@ A counting resource in front of a space sees every allocation above; `tests/heap
 | Per-thread in-flight stack | First operation of a thread (and each deeper nesting level) | `thread_local`, shared by every space the thread touches; grows once. |
 | Snapshot buffers | `clone()`, copies, history journal | Temporary while copying. |
 | `TaskPool::Instance()` | First space without an explicit pool | Process-wide singleton. |
+| Symlink table (`LinkTable`) entries and resolved paths | `link`, and operations whose path crosses a link | Small, rarely changed; resolved paths are temporary per call. Spaces without links allocate nothing for it. |
 
 ## Rules for the resource
 1. **Lifetime.** The caller owns the resource. It must outlive the space and everything allocated from it, including copies and clones. Declare it before the space (or keep it in a longer-lived scope). The context stores a raw pointer only.

@@ -6,6 +6,7 @@ Conventions:
 - Paths are absolute (`/a/b`) at the public API; relative forms are only used inside layers that adopt a mount prefix.
 - Names starting with `_` are reserved for built-in control and telemetry surfaces.
 - Application layouts (`/system/applications/<app>` and similar) are caller conventions, not enforced by the core.
+- Symlinks (`PathSpace::link`) let one path stand for another: an operation on the link path or below it acts on the target. The canonical name of a node is its target path; waits and notifications use it. Links are listed by name in their parent and are not followed by globs. See `docs/Plan_Symlinks.md`.
 
 ## 1) History (`UndoableSpace`)
 
@@ -46,4 +47,10 @@ See `docs/History_Journal_Wiring.md` for how these nodes are wired.
 - `PathAlias` rewrites paths with a configurable `targetPrefix` and forwards `in`/`out`/`notify` upstream.
 - `BoundedPathSpace` caps the queue length per path (dropping the oldest same-type entries); `SnapshotCachedPathSpace` adds a read-optimized snapshot cache. Neither changes the path layout.
 
+- `PathView` also checks the path a symlink resolves to, and refuses links that lead outside its root.
+
 Details for each layer are in `docs/AI_Architecture.md` ("Views", "Snapshot Cache Layer").
+
+## 4) Diagnostics mirrors
+
+Diagnostics can be gathered under one root with symlinks instead of copies, for example `/diagnostics/<component>` -> `/system/<component>/diagnostics`, or `/diagnostics/<app>` -> `<mount>/diagnostics/history/<encoded-root>` for an `UndoableSpace` mounted in a space. Reads, listings and blocking waits through the mirror see the producer's live nodes. Example: suite `core.symlink.diagnostics` in `tests/unit/pathspace/test_PathSpaceSymlink.cpp`.
