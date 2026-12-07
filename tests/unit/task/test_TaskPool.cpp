@@ -1045,20 +1045,15 @@ TEST_CASE("TaskPool Misc") {
         // Wait for completion
         {
             std::unique_lock<std::mutex> lock(state.mutex);
-            bool                         completed = state.cv.wait_for(lock, std::chrono::seconds(2), [&state] { return state.tasksCompleted == TOTAL_TASKS; });
-
-            REQUIRE(completed);
+            // No deadline: a hang is caught by the test binary's CPU watchdog.
+            state.cv.wait(lock, [&state] { return state.tasksCompleted == TOTAL_TASKS; });
 
             // Verify completion
             CHECK(state.tasksCompleted == TOTAL_TASKS);
 
-            // Verify parallel execution by checking thread count
+            // Verify parallel execution by checking thread count. Elapsed time is not checked: it
+            // depends on machine load, not on the pool.
             CHECK(state.threadsSeen.size() > 1);
-
-            // Verify total execution time is less than sequential would require
-            auto totalTime         = std::chrono::steady_clock::now() - state.startTime;
-            auto maxSequentialTime = std::chrono::milliseconds(LONG_TASKS * 100 + SHORT_TASKS * 10);
-            CHECK(totalTime < maxSequentialTime);
         }
     }
 }

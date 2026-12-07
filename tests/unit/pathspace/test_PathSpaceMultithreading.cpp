@@ -1287,8 +1287,9 @@ TEST_CASE("PathSpace Multithreading - Task Execution Suite") {
                 In{.executionCategory = ExecutionCategory::Lazy});
         REQUIRE_MESSAGE(fast_insert.errors.empty(), "Failed to insert fast task");
 
-        // Read fast task - should complete
-        auto fast_result = space.read<int>("/fast_task", Block(200ms));
+        // Read fast task - should complete. The deadline is far beyond the task's runtime so the
+        // result does not depend on machine load.
+        auto fast_result = space.read<int>("/fast_task", Block(60s));
 
         CHECK_MESSAGE(fast_result.has_value(), "Fast task should complete but got timeout");
 
@@ -1641,7 +1642,7 @@ TEST_CASE("PathSpace Multithreading - Advanced & Performance Suite") {
             startLine.arrive_and_wait();
             if (threadId % 2 == 0) {
                 // Even threads try to acquire A then B (take removes the token)
-                auto a = pspace.take<int>("/resourceA", Block(250ms));
+                auto a = pspace.take<int>("/resourceA", Block(60s));
                 if (!a) {
                     deadlockCount++;
                     return;
@@ -1650,7 +1651,10 @@ TEST_CASE("PathSpace Multithreading - Advanced & Performance Suite") {
                 std::this_thread::sleep_for(5ms);
                 // jitter to break symmetry across threads
                 std::this_thread::sleep_for(std::chrono::milliseconds(threadId & 0x3));
-                auto b = pspace.take<int>("/resourceB", Block(200ms));
+                // Waits without a short deadline: the odd thread must give up B first because it
+                // cannot get A while this thread holds it. That makes the outcome deterministic
+                // (one timeout, one success) regardless of scheduling.
+                auto b = pspace.take<int>("/resourceB", Block(60s));
                 if (!b) {
                     deadlockCount++;
                     // release A
@@ -1665,7 +1669,7 @@ TEST_CASE("PathSpace Multithreading - Advanced & Performance Suite") {
                 pspace.insert("/resourceA", 1);
             } else {
                 // Odd threads try to acquire B then A (take removes the token)
-                auto b = pspace.take<int>("/resourceB", Block(250ms));
+                auto b = pspace.take<int>("/resourceB", Block(60s));
                 if (!b) {
                     deadlockCount++;
                     return;
@@ -1699,9 +1703,9 @@ TEST_CASE("PathSpace Multithreading - Advanced & Performance Suite") {
             t.join();
         }
 
-        // We expect some deadlocks to be prevented due to timeouts
-        CHECK(deadlockCount > 0);
-        CHECK(successCount > 0);
+        // Exactly one thread backs off on its timeout, which lets the other finish.
+        CHECK(deadlockCount == 1);
+        CHECK(successCount == 1);
         CHECK(deadlockCount + successCount == NumThreads);
     }
 

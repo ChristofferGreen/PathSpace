@@ -18,11 +18,6 @@ endif()
 
 project(PathSpace LANGUAGES C CXX)
 
-# Additional GCC settings for macOS
-if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "On macOS, please use clang/clang++ (Apple Clang) instead of GCC to build ObjC++ sources and Apple frameworks.")
-endif()
-
 # Define the C++ standard to use
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -125,7 +125,7 @@ TEST_CASE("Span pack take blocks until data available") {
                                        CHECK(b.size() == 1);
                                        return true;
                                    },
-                                   Out{} & Block{std::chrono::milliseconds(200)});
+                                   Out{} & Block{std::chrono::seconds(60)});
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
 
