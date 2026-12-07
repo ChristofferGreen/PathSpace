@@ -498,11 +498,13 @@ auto PathSpace::clear() -> void {
 
     if (!ctx) {
         this->leaf.clear();
+        this->links.clear();
         this->clearingInProgress.store(false, std::memory_order_release);
         return;
     }
 
     this->leaf.clear();
+    this->links.clear();
     // The wait registry belongs to the context's owner; other spaces sharing the context have
     // their waiters in it.
     if (!this->borrowsContext()) {
@@ -534,6 +536,7 @@ auto PathSpace::shutdown() -> void {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     this->leaf.clear();
+    this->links.clear();
     // After clearing paths, purge any remaining wait registrations to prevent dangling waiters
     ctx->clearWaits();
     sp_log("PathSpace::shutdown Cleared paths and waits", "PathSpaceShutdown");
@@ -545,6 +548,18 @@ auto PathSpace::in(Iterator const& path, InputData const& data) -> InsertReturn 
     auto pfx = this->getPrefix();
     sp_log("PathSpace::in", "Function Called");
     InsertReturn ret;
+
+    // Follow symlinks first: the trie only ever sees resolved paths.
+    auto resolution = this->links.resolve(path.toStringView());
+    if (!resolution) {
+        ret.errors.push_back(resolution.error());
+        return ret;
+    }
+    std::optional<Iterator> rewritten;
+    if (resolution->hops > 0) {
+        rewritten.emplace(resolution->path);
+    }
+    Iterator const& target = rewritten ? *rewritten : path;
 
     // Inserts take part in the same handshake as reads: clear()/shutdown() wait for the ones in
     // flight, and an insert that arrives while the tree is being wiped waits for the wipe to end
@@ -581,7 +596,7 @@ auto PathSpace::in(Iterator const& path, InputData const& data) -> InsertReturn 
         // was before the failing step; values already inserted by this call stay and are notified
         // below.
         try {
-            this->leaf.in(path, data, ret);
+            this->leaf.in(target, data, ret);
         } catch (std::bad_alloc const&) {
             ret.errors.emplace_back(outOfMemoryError());
         }
@@ -612,11 +627,11 @@ auto PathSpace::in(Iterator const& path, InputData const& data) -> InsertReturn 
         if (ctx) {
             if (!pfx.empty()) {
                 std::string notePath = pfx;
-                notePath.append(path.toStringView().data(), path.toStringView().size());
+                notePath.append(target.toStringView().data(), target.toStringView().size());
                 sp_log("PathSpace::in notify: " + notePath, "PathSpace");
                 ctx->notify(notePath);
             } else {
-                auto sv = path.toStringView();
+                auto sv = target.toStringView();
                 std::string_view notePath{sv.data(), sv.size()};
                 sp_log("PathSpace::in notify: " + std::string(notePath), "PathSpace");
                 ctx->notify(notePath);
@@ -676,105 +691,135 @@ auto PathSpace::outUnguarded(Iterator const& path, InputMetadata const& inputMet
     if (auto hook = testing::GetPathSpaceAdmissionHook()) {
         hook();
     }
-    auto retargetNestedIfNeeded = [&]() {
-        if (!(options.doPop && inputMetadata.dataCategory == DataCategory::UniquePtr && contextPtr)) {
-            return;
+    // Blocking calls share one deadline across re-resolutions (see the relink loop below).
+    auto const deadline = std::chrono::system_clock::now() + (options.doBlock ? blockingWaitBudget(options.timeout)
+                                                                               : std::chrono::milliseconds{0});
+    while (true) {
+        // Follow symlinks first: the trie and the wait registry only ever see resolved paths. A
+        // link change while blocked makes the attempt below return so the path is resolved again.
+        auto const linkGeneration = this->links.generation();
+        auto       resolution     = this->links.resolve(path.toStringView());
+        if (!resolution) {
+            return resolution.error();
         }
-        ConcretePathString raw{path.toString()};
-        auto canonical = raw.canonicalized();
-        if (!canonical) {
-            return;
+        std::optional<Iterator> rewritten;
+        if (resolution->hops > 0) {
+            rewritten.emplace(resolution->path);
         }
-        auto baseComponents = baseComponentsFromCanonical(canonical->getPath());
-        if (!baseComponents) {
-            return;
-        }
-        Node* node = this->getRootNode();
-        for (auto const& comp : *baseComponents) {
-            if (!node) {
-                break;
+        Iterator const& target   = rewritten ? *rewritten : path;
+        bool            relinked = false;
+
+        auto retargetNestedIfNeeded = [&]() {
+            if (!(options.doPop && inputMetadata.dataCategory == DataCategory::UniquePtr && contextPtr)) {
+                return;
             }
-            node = node->getChild(comp);
-        }
-        if (!node) {
-            return;
-        }
-        auto basePath = joinBaseComponents(*baseComponents);
-        this->retargetNestedMounts(node, basePath);
-    };
+            ConcretePathString raw{target.toString()};
+            auto canonical = raw.canonicalized();
+            if (!canonical) {
+                return;
+            }
+            auto baseComponents = baseComponentsFromCanonical(canonical->getPath());
+            if (!baseComponents) {
+                return;
+            }
+            Node* node = this->getRootNode();
+            for (auto const& comp : *baseComponents) {
+                if (!node) {
+                    break;
+                }
+                node = node->getChild(comp);
+            }
+            if (!node) {
+                return;
+            }
+            auto basePath = joinBaseComponents(*baseComponents);
+            this->retargetNestedMounts(node, basePath);
+        };
 
-    if (options.isMinimal) {
-        auto err = this->leaf.out(path, inputMetadata, obj, options.doPop);
-        if (!err.has_value()) {
-            retargetNestedIfNeeded();
+        if (options.isMinimal) {
+            auto err = this->leaf.out(target, inputMetadata, obj, options.doPop);
+            if (!err.has_value()) {
+                retargetNestedIfNeeded();
+            }
+            return err;
         }
-        return err;
-    }
 
-    // After a successful read or pop, wake other waiters on the path so they re-check their state.
-    auto notifyAfterSuccess = [&]() {
-        if (!contextPtr) {
-            return;
+        // After a successful read or pop, wake other waiters on the path so they re-check their state.
+        auto notifyAfterSuccess = [&]() {
+            if (!contextPtr) {
+                return;
+            }
+            auto const notePath = prefixCopy.empty() ? target.toString() : prefixCopy + target.toString();
+            sp_log("out(success) notify: " + notePath, "PathSpace");
+            contextPtr->notify(notePath);
+        };
+
+        // A failed execution is final: waiting cannot turn it into a value, so a blocking call reports
+        // it at once. A take has consumed the failed entry, which changes what the next reader sees, so
+        // wake the other waiters on the path just like after a successful pop.
+        auto finishFailedExecution = [&](Error const& error) -> bool {
+            if (error.code != Error::Code::ExecutionFailed) {
+                return false;
+            }
+            if (options.doPop) {
+                notifyAfterSuccess();
+            }
+            return true;
+        };
+
+        // First try entirely outside the wait machinery to minimize lock time.
+        {
+            auto error = this->leaf.out(target, inputMetadata, obj, options.doPop);
+            if (!error.has_value()) {
+                retargetNestedIfNeeded();
+                notifyAfterSuccess();
+                return error;
+            }
+            if (finishFailedExecution(*error))
+                return error;
+            if (options.doBlock == false) {
+                // A missing path behind a link whose target does not exist is reported as such.
+                if (error->code == Error::Code::NoSuchPath && resolution->hops > 0
+                    && !this->nodeExists(resolution->lastTarget)) {
+                    return Error{Error::Code::DanglingLink,
+                                 "Link " + resolution->lastLink + " points to missing " + resolution->lastTarget};
+                }
+                return error;
+            }
         }
-        auto const notePath = prefixCopy.empty() ? path.toString() : prefixCopy + path.toString();
-        sp_log("out(success) notify: " + notePath, "PathSpace");
-        contextPtr->notify(notePath);
-    };
 
-    // A failed execution is final: waiting cannot turn it into a value, so a blocking call reports
-    // it at once. A take has consumed the failed entry, which changes what the next reader sees, so
-    // wake the other waiters on the path just like after a successful pop.
-    auto finishFailedExecution = [&](Error const& error) -> bool {
-        if (error.code != Error::Code::ExecutionFailed) {
+        sp_log("PathSpace::out waiting on: " + target.toString(), "PathSpace");
+
+        std::optional<Error> result;
+        auto const           waitKey = target.toString();
+        auto exit = this->blockUntil(deadline, waitKey, "data at path: " + waitKey, [&](std::shared_ptr<PathSpaceContext> const& ctx, std::string const& pfx) {
+            if (this->links.generation() != linkGeneration) {
+                relinked = true;
+                return true;
+            }
+            // The binding can change while blocked (re-home); the success notification follows it.
+            contextPtr = ctx;
+            prefixCopy = pfx;
+            auto attempt = this->leaf.out(target, inputMetadata, obj, options.doPop);
+            if (!attempt.has_value()) {
+                retargetNestedIfNeeded();
+                notifyAfterSuccess();
+                return true;
+            }
+            if (finishFailedExecution(*attempt)) {
+                result = std::move(attempt);
+                return true;
+            }
+            sp_log(std::string("out(retry) still failing, error=") + attempt->message.value_or("no-message")
+                       + " code=" + std::to_string(static_cast<int>(attempt->code)),
+                   "PathSpace");
             return false;
+        });
+        if (relinked) {
+            continue;
         }
-        if (options.doPop) {
-            notifyAfterSuccess();
-        }
-        return true;
-    };
-
-    // First try entirely outside the wait machinery to minimize lock time.
-    {
-        auto error = this->leaf.out(path, inputMetadata, obj, options.doPop);
-        if (!error.has_value()) {
-            retargetNestedIfNeeded();
-            notifyAfterSuccess();
-            return error;
-        }
-        if (finishFailedExecution(*error))
-            return error;
-        if (options.doBlock == false)
-            return error;
+        return exit ? exit : result;
     }
-
-    auto const maxWait  = blockingWaitBudget(options.timeout);
-    auto const deadline = std::chrono::system_clock::now() + maxWait;
-    sp_log("PathSpace::out waiting on: " + path.toString(), "PathSpace");
-    sp_log(std::string("PathSpace::out block wait timeout(ms)=") + std::to_string(maxWait.count()), "PathSpace");
-
-    std::optional<Error> result;
-    auto const           waitKey = path.toString();
-    auto exit = this->blockUntil(deadline, waitKey, "data at path: " + waitKey, [&](std::shared_ptr<PathSpaceContext> const& ctx, std::string const& pfx) {
-        // The binding can change while blocked (re-home); the success notification follows it.
-        contextPtr = ctx;
-        prefixCopy = pfx;
-        auto attempt = this->leaf.out(path, inputMetadata, obj, options.doPop);
-        if (!attempt.has_value()) {
-            retargetNestedIfNeeded();
-            notifyAfterSuccess();
-            return true;
-        }
-        if (finishFailedExecution(*attempt)) {
-            result = std::move(attempt);
-            return true;
-        }
-        sp_log(std::string("out(retry) still failing, error=") + attempt->message.value_or("no-message")
-                   + " code=" + std::to_string(static_cast<int>(attempt->code)),
-               "PathSpace");
-        return false;
-    });
-    return exit ? exit : result;
 }
 
 template <typename Attempt>
@@ -836,6 +881,10 @@ auto PathSpace::notifyAbsolute(std::string const& absolutePath) -> void {
 }
 
 auto PathSpace::absoluteNotificationPath(std::string relativePath) const -> std::string {
+    // A task inserted through a link lives at the link's target, where readers wait.
+    if (auto resolved = this->links.resolve(relativePath); resolved && resolved->hops > 0) {
+        relativePath = std::move(resolved->path);
+    }
     auto pfx = this->getPrefix();
     if (pfx.empty()) {
         return relativePath;
@@ -847,6 +896,13 @@ auto PathSpace::spanPackConst(std::span<const std::string> paths,
                               InputMetadata const& metadata,
                               Out const& options,
                               SpanPackConstCallback const& fn) const -> Expected<void> {
+    auto resolved = this->resolveOperationPaths(paths);
+    if (!resolved) {
+        return std::unexpected(resolved.error());
+    }
+    if (*resolved) {
+        return this->leaf.spanPackConst(**resolved, metadata, options, fn);
+    }
     return this->leaf.spanPackConst(paths, metadata, options, fn);
 }
 
@@ -854,6 +910,14 @@ auto PathSpace::spanPackMut(std::span<const std::string> paths,
                             InputMetadata const& metadata,
                             Out const& options,
                             SpanPackMutCallback const& fn) const -> Expected<void> {
+    // Links are resolved once per call; a blocked span pack keeps waiting on the lanes it resolved.
+    auto resolved = this->resolveOperationPaths(paths);
+    if (!resolved) {
+        return std::unexpected(resolved.error());
+    }
+    if (*resolved) {
+        paths = **resolved;
+    }
     if (!options.doBlock || !this->getContext()) {
         return this->leaf.spanPackMut(paths, metadata, options, fn);
     }
@@ -883,6 +947,13 @@ auto PathSpace::spanPackMut(std::span<const std::string> paths,
 auto PathSpace::packInsert(std::span<const std::string> paths,
                            InputMetadata const& metadata,
                            std::span<void const* const> values) -> InsertReturn {
+    auto resolved = this->resolveOperationPaths(paths);
+    if (!resolved) {
+        return InsertReturn{.errors = {resolved.error()}};
+    }
+    if (*resolved) {
+        paths = **resolved;
+    }
     auto ctx = this->getContext();
     auto pfx = this->getPrefix();
     InsertReturn ret;
@@ -910,6 +981,13 @@ auto PathSpace::packInsert(std::span<const std::string> paths,
 
 auto PathSpace::packInsertSpans(std::span<const std::string> paths,
                                 std::span<SpanInsertSpec const> specs) -> InsertReturn {
+    auto resolved = this->resolveOperationPaths(paths);
+    if (!resolved) {
+        return InsertReturn{.errors = {resolved.error()}};
+    }
+    if (*resolved) {
+        paths = **resolved;
+    }
     auto ctx = this->getContext();
     auto pfx = this->getPrefix();
     InsertReturn ret;
@@ -938,6 +1016,27 @@ auto PathSpace::getRootNode() -> Node* {
 }
 
 auto PathSpace::listChildrenCanonical(std::string_view canonicalPath) const -> std::vector<std::string> {
+    if (this->links.empty()) {
+        return this->listTreeChildren(canonicalPath);
+    }
+    // Listing through a link lists its target; links themselves show up in their parent.
+    auto resolved = this->links.resolve(canonicalPath);
+    if (!resolved) {
+        return {};
+    }
+    std::string_view const directory = resolved->hops > 0 ? std::string_view{resolved->path} : canonicalPath;
+    auto names = this->listTreeChildren(directory);
+    auto linkNames = this->links.childNames(directory);
+    if (linkNames.empty()) {
+        return names;
+    }
+    names.insert(names.end(), std::make_move_iterator(linkNames.begin()), std::make_move_iterator(linkNames.end()));
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+auto PathSpace::listTreeChildren(std::string_view canonicalPath) const -> std::vector<std::string> {
     ConcretePathStringView pathView{canonicalPath};
     auto componentsExpected = pathView.components();
     if (!componentsExpected) {
@@ -1033,6 +1132,7 @@ void PathSpace::copyFrom(PathSpace const& other, CopyStats* stats) {
         PathSpace* dstSpace = spaceFrame.dstSpace;
 
         dstSpace->leaf.clear();
+        dstSpace->links.assignFrom(srcSpace->links);
         Node& dstRoot       = dstSpace->leaf.rootNode();
         Node const& srcRoot = srcSpace->leaf.rootNode();
 
@@ -1192,6 +1292,200 @@ void PathSpace::copyNodeRecursive(Node const& src,
     (void)currentPath;
     (void)stats;
     std::abort();
+}
+
+// ---------- Symlinks ----------
+
+namespace {
+
+// Components of a path with the offset just past each one.
+auto componentsWithEnds(std::string_view path) -> std::vector<std::pair<std::string_view, std::size_t>> {
+    std::vector<std::pair<std::string_view, std::size_t>> components;
+    std::size_t                                          pos = 0;
+    while (pos < path.size()) {
+        while (pos < path.size() && path[pos] == '/') {
+            ++pos;
+        }
+        auto const end = std::min(path.find('/', pos), path.size());
+        if (end > pos) {
+            components.emplace_back(path.substr(pos, end - pos), end);
+        }
+        pos = end;
+    }
+    return components;
+}
+
+auto borrowNested(Node const& node, std::size_t index) -> std::shared_ptr<PathSpaceBase> {
+    std::lock_guard<std::mutex> guard(node.payloadMutex);
+    if (!node.data) {
+        return nullptr;
+    }
+    return node.data->borrowNestedShared(index);
+}
+
+} // namespace
+
+auto PathSpace::link(std::string_view linkPath, std::string_view targetPath) -> Expected<void> {
+    auto canonical = LinkTable::canonicalLinkPath(linkPath);
+    if (!canonical) {
+        return std::unexpected(canonical.error());
+    }
+    // Links in the parent are followed, so the link lands where its parent really is.
+    auto placed = this->links.resolveParent(*canonical);
+    if (!placed) {
+        return std::unexpected(placed.error());
+    }
+    if (placed->find('[') != std::string::npos) {
+        return std::unexpected(Error{Error::Code::InvalidPath,
+                                     "Link " + *canonical + " would land in an indexed nested space (" + *placed
+                                         + "); create it in that space"});
+    }
+    // A link never hides data: refuse a path whose node (or a node below it) holds something.
+    Node const* node = &this->leaf.rootNode();
+    for (auto const& [name, end] : componentsWithEnds(*placed)) {
+        (void)end;
+        node = node->getChild(name);
+        if (!node) {
+            break;
+        }
+    }
+    if (node && subtree_has_payload(*node)) {
+        return std::unexpected(Error{Error::Code::InvalidPath, "Link path already holds data: " + *placed});
+    }
+    auto added = this->links.add(*placed, targetPath);
+    if (!added) {
+        return std::unexpected(added.error());
+    }
+    // Waiters below the new link path now resolve to the target.
+    this->notifySubtree(*placed);
+    return {};
+}
+
+auto PathSpace::unlink(std::string_view linkPath) -> Expected<void> {
+    auto canonical = LinkTable::canonicalLinkPath(linkPath);
+    if (!canonical) {
+        return std::unexpected(canonical.error());
+    }
+    auto placed = this->links.resolveParent(*canonical);
+    if (!placed) {
+        return std::unexpected(placed.error());
+    }
+    auto removed = this->links.remove(*placed);
+    if (!removed) {
+        return std::unexpected(removed.error());
+    }
+    // Readers blocked through the link wait on its old target; wake them so they resolve again.
+    this->notifySubtree(removed->linkPath);
+    this->notifySubtree(removed->target);
+    return {};
+}
+
+auto PathSpace::readLink(std::string_view linkPath) const -> Expected<std::string> {
+    auto canonical = LinkTable::canonicalLinkPath(linkPath);
+    if (!canonical) {
+        return std::unexpected(canonical.error());
+    }
+    auto placed = this->links.resolveParent(*canonical);
+    if (!placed) {
+        return std::unexpected(placed.error());
+    }
+    return this->links.target(*placed);
+}
+
+auto PathSpace::resolveLinks(std::string_view path) const -> Expected<std::string> {
+    auto resolution = this->links.resolve(path);
+    if (!resolution) {
+        return std::unexpected(resolution.error());
+    }
+    std::string resolved = resolution->hops > 0 ? std::move(resolution->path) : std::string(path);
+    // A nested space on the way resolves the rest of the path with its own links.
+    Node const* node = &this->leaf.rootNode();
+    for (auto const& [component, end] : componentsWithEnds(resolved)) {
+        if (component.find_first_of("*?\\") != std::string_view::npos || is_glob(component)) {
+            break;
+        }
+        auto const parsed = parse_indexed_component(component);
+        if (parsed.malformed) {
+            break;
+        }
+        Node const* child = node->getChild(parsed.base);
+        if (!child) {
+            break;
+        }
+        if (auto nested = borrowNested(*child, parsed.index.value_or(0))) {
+            std::string const rest = resolved.substr(end);
+            if (rest.empty()) {
+                break;
+            }
+            auto inner = nested->resolveLinks(rest);
+            if (!inner) {
+                return std::unexpected(inner.error());
+            }
+            if (*inner == rest) {
+                break;
+            }
+            std::string joined = resolved.substr(0, end);
+            if (*inner != "/") {
+                joined.append(*inner);
+            }
+            return joined;
+        }
+        node = child;
+    }
+    return resolved;
+}
+
+auto PathSpace::resolveOperationPaths(std::span<const std::string> paths) const
+    -> Expected<std::optional<std::vector<std::string>>> {
+    if (this->links.empty()) {
+        return std::optional<std::vector<std::string>>{};
+    }
+    std::vector<std::string> resolved;
+    resolved.reserve(paths.size());
+    bool crossed = false;
+    for (auto const& path : paths) {
+        auto resolution = this->links.resolve(path);
+        if (!resolution) {
+            return std::unexpected(resolution.error());
+        }
+        crossed = crossed || resolution->hops > 0;
+        if (resolution->hops > 0) {
+            resolved.push_back(std::move(resolution->path));
+        } else {
+            resolved.push_back(path);
+        }
+    }
+    if (!crossed) {
+        return std::optional<std::vector<std::string>>{};
+    }
+    return std::optional<std::vector<std::string>>{std::move(resolved)};
+}
+
+auto PathSpace::nodeExists(std::string_view path) const -> bool {
+    Node const* node = &this->leaf.rootNode();
+    for (auto const& [component, end] : componentsWithEnds(path)) {
+        (void)end;
+        auto const parsed = parse_indexed_component(component);
+        Node const* child = node->getChild(parsed.base);
+        if (!child) {
+            return false;
+        }
+        // The rest is inside a nested space; it exists as far as this space can tell.
+        if (borrowNested(*child, parsed.index.value_or(0))) {
+            return true;
+        }
+        node = child;
+    }
+    return true;
+}
+
+auto PathSpace::notifySubtree(std::string const& path) const -> void {
+    auto ctx = this->getContext();
+    if (!ctx) {
+        return;
+    }
+    auto pfx = this->getPrefix();
+    ctx->notify(pfx.empty() ? path : pfx + path);
 }
 
 } // namespace SP

@@ -23,11 +23,21 @@ struct PathView : public PathSpaceBase {
     auto shutdown() -> void override;
     auto notify(std::string const& notificationPath) -> void override;
     auto visit(PathVisitor const& visitor, VisitOptions const& options = {}) -> Expected<void> override;
+    // Resolves links in the underlying space and maps the result back into the view; fails with
+    // InvalidPermissions when the result lies outside the view's root.
+    [[nodiscard]] auto resolveLinks(std::string_view path) const -> Expected<std::string> override;
 
 protected:
     auto getRootNode() -> Node* override;
 
 private:
+    struct Followed {
+        std::string                fullPath; // path to forward to the underlying space
+        std::optional<std::string> viewPath; // set when a link was crossed: the resolved path in view terms
+    };
+    // Follows links of the underlying space from `fullPath` (already prefixed with the root).
+    auto followLinks(std::string const& fullPath) const -> Expected<Followed>;
+
     std::string                                root;
     std::function<Permission(Iterator const&)> permission;
     std::shared_ptr<PathSpaceBase>             space;

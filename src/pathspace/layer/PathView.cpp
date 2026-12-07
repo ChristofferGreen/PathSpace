@@ -35,6 +35,36 @@ auto joinCanonical(std::string const& prefix, std::string const& suffix) -> std:
 
 } // namespace
 
+auto PathView::followLinks(std::string const& fullPath) const -> Expected<Followed> {
+    auto resolved = this->space->resolveLinks(fullPath);
+    if (!resolved) {
+        return std::unexpected(resolved.error());
+    }
+    if (*resolved == fullPath) {
+        return Followed{.fullPath = fullPath, .viewPath = std::nullopt};
+    }
+    // The link leads elsewhere: the caller must also be allowed at the place it leads to, and
+    // that place must be inside the view.
+    auto viewPath = this->root.empty() ? std::optional<std::string>{*resolved} : stripPathPrefix(*resolved, this->root);
+    if (!viewPath) {
+        return std::unexpected(Error{Error::Code::InvalidPermissions,
+                                     "Link resolves outside the view: " + fullPath + " -> " + *resolved});
+    }
+    return Followed{.fullPath = std::move(*resolved), .viewPath = std::move(viewPath)};
+}
+
+auto PathView::resolveLinks(std::string_view path) const -> Expected<std::string> {
+    if (!this->space) {
+        return std::unexpected(Error{Error::Code::InvalidPermissions, "PathSpace not set"});
+    }
+    std::string const fullPath = this->root.empty() ? std::string(path) : this->root + "/" + std::string(path);
+    auto followed = this->followLinks(fullPath);
+    if (!followed) {
+        return std::unexpected(followed.error());
+    }
+    return followed->viewPath ? *followed->viewPath : std::string(path);
+}
+
 auto PathView::in(Iterator const& path, InputData const& data) -> InsertReturn {
     if (!this->space)
         return InsertReturn{.errors = {Error{Error::Code::InvalidPermissions, "PathSpace not set"}}};
@@ -52,6 +82,24 @@ auto PathView::in(Iterator const& path, InputData const& data) -> InsertReturn {
     // If we have a root path, prepend it
     Iterator fullPath = root.empty() ? path : Iterator{root + "/" + path.toString()};
 
+    // Symlinks: re-check the permissions where the path really leads.
+    auto followed = this->followLinks(fullPath.toString());
+    if (!followed) {
+        return InsertReturn{.errors = {followed.error()}};
+    }
+    if (followed->viewPath) {
+        auto resolvedPerm = permission(Iterator{*followed->viewPath});
+        if (!resolvedPerm.write) {
+            return InsertReturn{.errors = {Error{Error::Code::InvalidPermissions,
+                                                 "Write permission denied for link target: " + *followed->viewPath}}};
+        }
+        if (data.metadata.dataCategory == DataCategory::Execution && !resolvedPerm.execute) {
+            return InsertReturn{.errors = {Error{Error::Code::InvalidPermissions,
+                                                 "Execute permission denied for link target: " + *followed->viewPath}}};
+        }
+        fullPath = Iterator{followed->fullPath};
+    }
+
     // Forward to base class implementation
     return this->space->in(fullPath, data);
 }
@@ -67,6 +115,18 @@ auto PathView::out(Iterator const& path, InputMetadata const& inputMetadata, Out
 
     // If we have a root path, prepend it
     Iterator fullPath = root.empty() ? path : Iterator{root + "/" + path.toString()};
+
+    // Symlinks: re-check the permissions where the path really leads.
+    auto followed = this->followLinks(fullPath.toString());
+    if (!followed) {
+        return followed.error();
+    }
+    if (followed->viewPath) {
+        if (!permission(Iterator{*followed->viewPath}).read) {
+            return Error{Error::Code::InvalidPermissions, "Read permission denied for link target: " + *followed->viewPath};
+        }
+        fullPath = Iterator{followed->fullPath};
+    }
 
     // Forward to base class implementation
     return this->space->out(fullPath, inputMetadata, options, obj);

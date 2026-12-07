@@ -4,6 +4,7 @@
 #include "core/Error.hpp"
 #include "core/InsertReturn.hpp"
 #include "core/Leaf.hpp"
+#include "core/LinkTable.hpp"
 #include "core/Out.hpp"
 
 
@@ -115,6 +116,28 @@ public:
 
     virtual auto clear() -> void;
 
+    // ---------- Symlinks (docs/Plan_Symlinks.md) ----------
+    // Most links one resolution may cross before it fails with LinkDepthExceeded.
+    static constexpr std::size_t MaxLinkHops = LinkTable::MaxHops;
+
+    /**
+     * @brief Make `linkPath` an alias of `targetPath`: operations on `linkPath` and below it act
+     *        on the target (insert, read, take, blocking waits, span packs, listChildren).
+     * @param linkPath   Absolute concrete path of the link. Links in its parent are followed, so a
+     *                   link created below a linked directory lands in the directory's target.
+     * @param targetPath Absolute, or relative to the link's parent ("." and ".." allowed). It need
+     *                   not exist (the link dangles until something is inserted there).
+     * @return InvalidPath for malformed paths, an existing link or a link path that already holds
+     *         data; LinkLoop when the target is the link itself or below it.
+     */
+    auto link(std::string_view linkPath, std::string_view targetPath) -> Expected<void>;
+    // Removes the link at `linkPath` (the target is left alone). NotFound if it is not a link.
+    auto unlink(std::string_view linkPath) -> Expected<void>;
+    // Absolute target of the link at `linkPath`. NotFound if it is not a link.
+    [[nodiscard]] auto readLink(std::string_view linkPath) const -> Expected<std::string>;
+    // Follows links in this space and in the nested spaces the path reaches.
+    [[nodiscard]] auto resolveLinks(std::string_view path) const -> Expected<std::string> override;
+
 protected:
     /**
      * Adopt a shared context and mount prefix after construction.
@@ -136,7 +159,11 @@ protected:
     // Protected probe: non-blocking peek of a typed Future at a concrete path (if present).
     // Prefer PathSpaceBase::readFuture() for the public API. Returns std::nullopt if not found or not an execution node.
     auto peekFuture(std::string_view pathIn) const -> std::optional<Future> {
-        Iterator const it{pathIn};
+        auto resolved = this->links.resolve(pathIn);
+        if (!resolved) {
+            return std::nullopt;
+        }
+        Iterator const it{resolved->hops > 0 ? std::string_view{resolved->path} : pathIn};
         return this->leaf.peekFuture(it);
     }
 
@@ -162,9 +189,15 @@ protected:
                          std::span<SpanInsertSpec const> specs) -> InsertReturn override;
     auto getRootNode() -> Node* override;
     auto listChildrenCanonical(std::string_view canonicalPath) const -> std::vector<std::string> override;
+    // Children of the trie node at `canonicalPath` (links not applied).
+    auto listTreeChildren(std::string_view canonicalPath) const -> std::vector<std::string>;
     // Expose typed future peek to PathSpaceBase::readFuture
     std::optional<FutureAny> typedPeekFuture(std::string_view pathIn) const override {
-        Iterator const it{pathIn};
+        auto resolved = this->links.resolve(pathIn);
+        if (!resolved) {
+            return std::nullopt;
+        }
+        Iterator const it{resolved->hops > 0 ? std::string_view{resolved->path} : pathIn};
         return this->leaf.peekAnyFuture(it);
     }
 
@@ -183,6 +216,19 @@ protected:
 private:
     // out() without the translation of std::bad_alloc into Error::Code::OutOfMemory.
     auto outUnguarded(Iterator const& path, InputMetadata const& inputMetadata, Out const& options, void* obj) -> std::optional<Error>;
+
+    // Symlinks of this space. Paths are rewritten through it at the entry of every operation;
+    // the trie never sees a link.
+    LinkTable links;
+
+    // Resolves every path of a pack through this space's links; std::nullopt when none of them crosses a link.
+    auto resolveOperationPaths(std::span<const std::string> paths) const
+        -> Expected<std::optional<std::vector<std::string>>>;
+    // True when a node exists at the canonical path `path` (or a nested space on the way to it).
+    auto nodeExists(std::string_view path) const -> bool;
+    // Wakes waiters at or below `path` (space-relative).
+    auto notifySubtree(std::string const& path) const -> void;
+
     // Fresh context owned by this space, carrying this space's memory resource.
     auto makeOwnContext(Executor* exec) const -> std::shared_ptr<PathSpaceContext>;
     void copyFrom(PathSpace const& other, CopyStats* stats);

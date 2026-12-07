@@ -27,7 +27,13 @@ struct Error {
         ExecutionFailed,
         // The space's memory resource (or the global heap) could not satisfy an allocation; the
         // operation had no effect. See "Allocation failure" in docs/AI_Allocators.md.
-        OutOfMemory
+        OutOfMemory,
+        // Symlinks (PathSpace::link): resolution revisited a path it already produced.
+        LinkLoop,
+        // Symlinks: resolution crossed more than PathSpace::MaxLinkHops links.
+        LinkDepthExceeded,
+        // Symlinks: a non-blocking read/take crossed a link whose target names no node.
+        DanglingLink
     };
 
     Error(Code c, std::string m)
@@ -78,6 +84,12 @@ using Expected = std::expected<T, Error>;
         return "execution_failed";
     case Error::Code::OutOfMemory:
         return "out_of_memory";
+    case Error::Code::LinkLoop:
+        return "link_loop";
+    case Error::Code::LinkDepthExceeded:
+        return "link_depth_exceeded";
+    case Error::Code::DanglingLink:
+        return "dangling_link";
     }
     return "unknown_error";
 }

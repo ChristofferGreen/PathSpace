@@ -715,6 +715,14 @@ public:
 
     virtual auto visit(PathVisitor const& visitor, VisitOptions const& options = {}) -> Expected<void>;
 
+    // Path that an operation on `path` reaches after following symlinks (PathSpace::link), for
+    // example "/mirror/x" -> "/diagnostics/x". Returns `path` unchanged when no link is crossed;
+    // spaces without links (the default) always do. Errors: LinkLoop, LinkDepthExceeded.
+    // Layers that check permissions (PathView) check the resolved path as well.
+    [[nodiscard]] virtual auto resolveLinks(std::string_view path) const -> Expected<std::string> {
+        return std::string(path);
+    }
+
     [[nodiscard]] std::shared_ptr<PathSpaceContext> sharedContext() const {
         return this->getContext();
     }

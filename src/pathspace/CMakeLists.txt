@@ -43,6 +43,7 @@ add_library(PathSpace
     core/NodeData.cpp
     core/WaitMap.cpp
     core/Leaf.cpp
+    core/LinkTable.cpp
     PathSpaceVisit.cpp
     tools/PathSpaceJsonExporter.cpp
     history/UndoHistoryUtils.cpp
