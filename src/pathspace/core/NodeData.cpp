@@ -497,19 +497,34 @@ auto NodeData::deserializeExecution(void* obj, [[maybe_unused]] const InputMetad
         return Error{Error::Code::UnknownError, "Task expired before result could be copied"};
     }
 
+    auto popFrontExecution = [this]() {
+        this->tasks.pop_front();
+        if (!this->futures.empty())
+            this->futures.pop_front();
+        if (!this->anyFutures.empty())
+            this->anyFutures.pop_front();
+        popType();
+    };
+
     if (task->isCompleted()) {
         sp_log("Task reports completed; copying result", "NodeData");
         task->resultCopy(obj);
         // Only pop on explicit extract (doPop == true)
         if (doPop) {
-            this->tasks.pop_front();
-            if (!this->futures.empty())
-                this->futures.pop_front();
-            if (!this->anyFutures.empty())
-                this->anyFutures.pop_front();
-            popType();
+            popFrontExecution();
         }
         return std::nullopt;
+    }
+
+    // The callable threw. There is no result to copy; report the failure. A take consumes the failed
+    // entry so the entries queued behind it become reachable; a read leaves it in place (reads never
+    // change the node), so later reads keep reporting the failure until someone takes it.
+    if (task->isFailed()) {
+        sp_log("Task failed; reporting ExecutionFailed", "NodeData");
+        if (doPop) {
+            popFrontExecution();
+        }
+        return Error{Error::Code::ExecutionFailed, "Execution failed: the callable threw an exception"};
     }
 
     // Removed busy-wait for immediate tasks; rely on Future readiness and PathSpace::out blocking loop.

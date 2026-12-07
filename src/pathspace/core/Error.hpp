@@ -23,7 +23,8 @@ struct Error {
         TypeMismatch,
         NotFound,
         NotSupported,
-        CapacityExceeded
+        CapacityExceeded,
+        ExecutionFailed
     };
 
     Error(Code c, std::string m)
@@ -70,6 +71,8 @@ using Expected = std::expected<T, Error>;
         return "not_supported";
     case Error::Code::CapacityExceeded:
         return "capacity_exceeded";
+    case Error::Code::ExecutionFailed:
+        return "execution_failed";
     }
     return "unknown_error";
 }

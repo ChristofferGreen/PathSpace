@@ -662,6 +662,19 @@ auto PathSpace::out(Iterator const& path, InputMetadata const& inputMetadata, Ou
         contextPtr->notify(notePath);
     };
 
+    // A failed execution is final: waiting cannot turn it into a value, so a blocking call reports
+    // it at once. A take has consumed the failed entry, which changes what the next reader sees, so
+    // wake the other waiters on the path just like after a successful pop.
+    auto finishFailedExecution = [&](Error const& error) -> bool {
+        if (error.code != Error::Code::ExecutionFailed) {
+            return false;
+        }
+        if (options.doPop) {
+            notifyAfterSuccess();
+        }
+        return true;
+    };
+
     // First try entirely outside the wait machinery to minimize lock time.
     {
         auto error = this->leaf.out(path, inputMetadata, obj, options.doPop);
@@ -670,6 +683,8 @@ auto PathSpace::out(Iterator const& path, InputMetadata const& inputMetadata, Ou
             notifyAfterSuccess();
             return error;
         }
+        if (finishFailedExecution(*error))
+            return error;
         if (options.doBlock == false)
             return error;
     }
@@ -708,6 +723,9 @@ auto PathSpace::out(Iterator const& path, InputMetadata const& inputMetadata, Ou
             retargetNestedIfNeeded();
             notifyAfterSuccess();
             return std::nullopt;
+        }
+        if (finishFailedExecution(*attempt)) {
+            return attempt;
         }
         sp_log(std::string("out(retry) still failing, error=") + attempt->message.value_or("no-message")
                    + " code=" + std::to_string(static_cast<int>(attempt->code)),

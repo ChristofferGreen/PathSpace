@@ -92,15 +92,17 @@ code change), `open-decision` (test written and skipped; needs a maintainer deci
   `TaskT` calls `fail()` when the callable throws. `wait()` returns on either final phase, `ready()`
   stays false, `get`/`copy_to` return false.
 
-### T3 - A failed execution blocks its node forever
-- What: read/take of a path whose front execution failed keeps returning "Task is not completed"
-  (same as still running), blocks until timeout, and everything queued behind it is unreachable.
-- Test: same file, `a failed execution does not block its node forever` (skipped; fails with
-  `--no-skip`).
-- Status: open-decision. Options: (a) read and take return a dedicated error, take also removes the
-  failed task; (b) the failed task is dropped from the queue when the failure is observed and the
-  error is reported once; (c) store the failure as a value (e.g. `Expected<T>`) so readers receive
-  it like a result. All change the documented read/take contract.
+### T3 - A failed execution blocked its node forever
+- What: read/take of a path whose front execution failed kept returning "Task is not completed"
+  (same as still running), blocked until timeout, and everything queued behind it was unreachable.
+- Tests: same file, `a failed execution does not block its node forever`; the read/take matrix
+  (blocking and non-blocking, eager and lazy, a reader woken by the failure, glob paths) is in
+  `tests/unit/task/test_FailedExecution.cpp`.
+- Status: fixed.
+- Fix: option (a). `read` and `take` return the dedicated `Error::Code::ExecutionFailed`. A take
+  removes the failed entry (and notifies the path so other waiters re-check); a read leaves it in
+  place like every other read error. Blocking calls return the error at once instead of waiting:
+  the failure is final.
 
 ### T4 - Concurrent `TaskPool::shutdown` calls joined the same threads
 - What: a second `shutdown()` that arrived while the first was joining took the "already shutting

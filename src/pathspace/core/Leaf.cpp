@@ -786,7 +786,8 @@ auto Leaf::outAtNode(Node& node,
                         sp_log("Leaf::outAtNode(final,glob) attempting deserialize on: " + k, "Leaf");
                         if (doExtract) {
                             res = childTry->data->deserializePop(obj, inputMetadata);
-                            if (!res.has_value() && childTry->data->empty()) {
+                            bool const popped = !res.has_value() || res->code == Error::Code::ExecutionFailed;
+                            if (popped && childTry->data->empty()) {
                                 // Keep node; avoid erasure to prevent races under concurrency
                                 childTry->data.reset();
                             }
@@ -801,6 +802,10 @@ auto Leaf::outAtNode(Node& node,
                 if (attempted && !res.has_value()) {
                     sp_log("Leaf::outAtNode(final,glob) success on: " + k, "Leaf");
                     return std::nullopt;
+                }
+                // A failed execution is reported, not skipped: a take has already consumed it.
+                if (attempted && res.has_value() && res->code == Error::Code::ExecutionFailed) {
+                    return res;
                 }
                 if (attempted && res.has_value()) {
                     sp_log("Leaf::outAtNode(final,glob) failed on: " + k + " code=" + std::to_string(static_cast<int>(res->code)) + " msg=" + res->message.value_or(""), "Leaf");
@@ -877,7 +882,8 @@ auto Leaf::outAtNode(Node& node,
                     sp_log(std::string("Leaf::outAtNode(final) deserializing on child: ") + std::string(name) + (doExtract ? " (pop)" : " (read)"), "Leaf");
                     if (doExtract) {
                         res = child->data->deserializePop(obj, inputMetadata);
-                        if (!res.has_value()) {
+                        // A failed execution is popped as well (see NodeData::deserializeExecution).
+                        if (!res.has_value() || res->code == Error::Code::ExecutionFailed) {
                             if (child->data->empty()) {
                                 // Keep node; avoid erasure to prevent races under concurrency
                                 child->data.reset();

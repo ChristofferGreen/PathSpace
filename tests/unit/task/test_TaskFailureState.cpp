@@ -158,19 +158,18 @@ TEST_CASE("a failed shared state cannot be fulfilled afterwards") {
     CHECK(out == 9);
 }
 
-// OPEN DECISION (docs/State_Machine_Audit.md, T3): what a read or take returns for an execution
-// whose callable threw. Today the failed task stays at the front of the node forever: every read
-// reports "Task is not completed" (the same error as for a task that is still running) and blocks
-// until its timeout, and values queued behind the task are unreachable. The test states the
-// minimum any resolution has to provide; skipped until the error contract is chosen (it fails today).
-TEST_CASE("a failed execution does not block its node forever" * doctest::skip()) {
+// Audit item T3 (docs/State_Machine_Audit.md): a failed execution used to stay at the front of its
+// node, reported as "Task is not completed" until the timeout, and hid everything queued behind it.
+// The full read/take matrix is in test_FailedExecution.cpp.
+TEST_CASE("a failed execution does not block its node forever") {
     PathSpace space;
     REQUIRE(space.insert("/work", []() -> int { throw std::runtime_error("boom"); }).errors.empty());
     REQUIRE(space.insert("/work", 5).errors.empty());
 
-    // Returns after the worker announced the task's end (or after the timeout).
-    auto pending = space.read<int>("/work", Block{500ms});
+    // Returns once the worker announced the task's end; the deadline is only a backstop.
+    auto pending = space.read<int>("/work", Block{std::chrono::hours(1)});
     REQUIRE_FALSE(pending.has_value());
+    CHECK(pending.error().code == Error::Code::ExecutionFailed);
 
     auto failed = space.take<int>("/work");
     REQUIRE_FALSE(failed.has_value());

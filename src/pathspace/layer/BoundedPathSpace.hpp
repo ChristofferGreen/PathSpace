@@ -17,7 +17,8 @@ namespace SP {
 // - Counts are kept per queue: "/q" and "/q[1]" address the same queue.
 //   Eviction needs a type that can be serialized and deserialized (the caller's value is restored
 //   after the pop); other types are rejected with NotSupported once the queue is full.
-// - On out/take (doPop): the count is decremented when a value is popped.
+// - On out/take (doPop): the count is decremented when a value is popped (a take of a failed
+//   execution reports ExecutionFailed and also removes the entry, so it is counted as well).
 // - Reads without pop leave the count unchanged.
 class BoundedPathSpace final : public PathSpaceBase {
 public:
@@ -61,7 +62,8 @@ public:
                 if (this->counts[p] < this->maxItems) break;
             }
             auto err = this->backing->out(path, data.metadata, Out{.doPop = true}, data.obj);
-            if (err) {
+            // A failed execution at the front is consumed by the pop: it counts as evicted.
+            if (err && err->code != Error::Code::ExecutionFailed) {
                 if (err->code == Error::Code::NoObjectFound || err->code == Error::Code::NoSuchPath) {
                     // Nothing left to evict: the queue was drained through the backing space and
                     // the count is stale. There is room, so resynchronise and insert.
@@ -103,7 +105,9 @@ public:
              void* obj) -> std::optional<Error> override {
         if (!this->backing) return Error{Error::Code::InvalidPermissions, "No backing PathSpace"};
         auto err = this->backing->out(path, inputMetadata, options, obj);
-        if (!err && options.doPop) {
+        // A take of a failed execution reports ExecutionFailed but has removed the entry.
+        bool const removed = !err || err->code == Error::Code::ExecutionFailed;
+        if (removed && options.doPop) {
             std::string p = countKey(path);
             std::lock_guard<std::mutex> lock(this->countsMutex);
             auto it = this->counts.find(p);

@@ -12,7 +12,7 @@ TEST_SUITE("core.error") {
         // constant-fold the switch and skip instrumentation.
         std::vector<Error::Code> codes;
         for (int i = static_cast<int>(Error::Code::InvalidError);
-             i <= static_cast<int>(Error::Code::CapacityExceeded);
+             i <= static_cast<int>(Error::Code::ExecutionFailed);
              ++i) {
             codes.push_back(static_cast<Error::Code>(i));
         }

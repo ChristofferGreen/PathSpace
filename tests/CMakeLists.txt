@@ -137,6 +137,7 @@ set(PATHSPACE_CORE_TEST_SOURCES
   unit/task/test_FutureCoverage.cpp
   unit/task/test_TaskStateAtomic.cpp
   unit/task/test_TaskFailureState.cpp
+  unit/task/test_FailedExecution.cpp
   unit/task/test_IFutureAny.cpp
   unit/task/test_ExecutorForwarding.cpp
   test_main.cpp
