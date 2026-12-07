@@ -36,6 +36,7 @@ cmake --build build-release -j
 | 2026-11-13 | Custom memory resources (pool, monotonic arena) vs default | No significant difference in the hierarchy benchmark; arena frees nothing before release |
 | 2026-12-07 | Glob waiters indexed in the wait trie, one blocking loop | Kept (notify with 1,000 unrelated glob waiters 68 us -> 0.16 us; concrete notify about 1.6x cheaper; hierarchy bench -4% instructions) |
 | 2026-12-07 | Bench scenarios run what their names say | New baseline (instructions 7.12G, cycles 2.30G, RSS 89 MB); not comparable with earlier rows |
+| 2026-12-07 | Node objects, POD lanes and NodeData queues on the space's resource | Kept (instructions unchanged, cycles within spread, RSS +0.3%; the resource now sees 83 MiB instead of 1.3 MiB in Deep chain) |
 | 2026-01-31 | Snapshot array-backed trie (bench-only) | Not adopted: reads ~100x faster, but build 3-5x slower, so total is worse |
 
 Raw notes for each experiment follow. Entries marked "debug build" or "single run" predate the recipe above.
@@ -191,6 +192,19 @@ Raw notes for each experiment follow. Entries marked "debug build" or "single ru
 | blocking ping-pong, concrete / glob path | 12.7-13.3 / 17.0-17.4 us | 12.0-13.4 / 17.0-18.5 us |
 
 - The ping-pong round trip is dominated by thread wake-up and did not change. The glob speedup is the removed O(number of glob waiters) scan (each candidate also built log strings and ran `match_paths`).
+
+### 2026-12-07 — Node objects and POD lanes on the resource
+- Change: child `Node` objects, `NodeData` (object, queues, nested slots) and `PodPayload` lanes (object, control block, element buffers) allocate from the space's resource. With the default resource, `Node` blocks still go through the process-wide free list: without it, building the trees cost about 1.6% more instructions (7.24G vs 7.12G), since a `Node` is about 2 KB.
+- Setup: Apple Silicon, shared machine (load average 25-160 during the runs), Release, `PathSpaceBench --runs 10 --warmup 1`, master (`367d18c8` with the new bench) and the change alternated five times in one session. Counters from `/usr/bin/time -l`.
+
+| | master | new |
+|---|---|---|
+| instructions retired (5 runs) | 7.097-7.129G, median 7.11G | 7.104-7.133G, median 7.12G |
+| cycles (5 runs) | 2.30-2.47G, median 2.36G | 2.36-2.55G, median 2.45G |
+| peak RSS | 89.5-89.6 MB | 89.8-90.0 MB |
+
+- Cycles: the earlier, more loaded sessions put new 2-5% above master and a quieter one 2% above with overlapping ranges, while instructions match to 0.2%. The extra 0.3 MB of RSS is the larger lane objects (each `shared_ptr` control block now stores its allocator, the lane and its buffer their resource): about 30 bytes on each of the ~14,000 lanes.
+- Through `--resource counting` the space's resource now sees (allocations, peak): Wide tree 26,088 (24.8 MiB), Deep chain 94,815 (83.0 MiB), Nested chain 4,908 (4.4 MiB), Nested fanout 3,402 (3.2 MiB), against 10,380 (0.3 MiB), 44,231 (1.3 MiB), 2,220, 1,386 before. Most of it is the 4 KB first buffer of every `int` lane (1,024 elements) and the 2 KB `Node`s, which dominate the process's 90 MB RSS.
 
 ### 2026-12-07 — Scenario names match what runs
 - Problem: the size helper clamped every dimension to at least 1, so a scenario's zero nested depth became 1 and every scenario ran as a nested chain. "Wide tree" built one nested space with one branch; "Nested fanout" built one nested space with six branches instead of six sibling spaces. "Deep chain" filled its first one or two nested spaces with depth-6 trees before the 10,000-insert cap stopped it, so the chain was never deep.

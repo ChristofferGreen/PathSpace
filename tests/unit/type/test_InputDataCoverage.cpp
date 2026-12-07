@@ -18,7 +18,7 @@ TEST_CASE("InputData attaches pod payload factory for podPreferred types") {
     CHECK(data.metadata.podPreferred);
     REQUIRE(data.metadata.createPodPayload != nullptr);
 
-    auto payload = data.metadata.createPodPayload();
+    auto payload = data.metadata.createPodPayload(std::pmr::get_default_resource());
     REQUIRE(payload != nullptr);
 
     auto typed = std::dynamic_pointer_cast<PodPayload<int>>(payload);
@@ -101,7 +101,7 @@ TEST_CASE("InputData copies metadata hooks when podPreferred requires populate")
     CHECK(data.metadata.createPodPayload != nullptr);
 
     // createPodPayload should produce a payload matching the metadata type.
-    auto payload = data.metadata.createPodPayload();
+    auto payload = data.metadata.createPodPayload(std::pmr::get_default_resource());
     REQUIRE(payload != nullptr);
     CHECK(payload->podMetadata().typeInfo == data.metadata.typeInfo);
 }
@@ -113,7 +113,7 @@ TEST_CASE("InputData captures const and reference categories without aliasing th
     CHECK(constData.metadata.podPreferred);
 
     int copy = 0;
-    auto payload = constData.metadata.createPodPayload();
+    auto payload = constData.metadata.createPodPayload(std::pmr::get_default_resource());
     REQUIRE(payload != nullptr);
     auto typed = std::dynamic_pointer_cast<PodPayload<int>>(payload);
     REQUIRE(typed != nullptr);
@@ -142,7 +142,7 @@ TEST_CASE("InputData constructed with explicit metadata preserves provided hooks
     CHECK(data.obj == &value);
     CHECK(data.metadata.typeInfo == meta.typeInfo);
     REQUIRE(data.metadata.createPodPayload != nullptr);
-    auto payload = data.metadata.createPodPayload();
+    auto payload = data.metadata.createPodPayload(std::pmr::get_default_resource());
     REQUIRE(payload != nullptr);
     CHECK(payload->matches(typeid(int)));
 }

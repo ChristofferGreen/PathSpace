@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -107,8 +108,10 @@ class PodPayload final : public PodPayloadBase {
     template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
 
 public:
-    PodPayload()
-        : buffer_(std::make_shared<Buffer>(InitialCapacity)) {}
+    // The lane's element buffers (and their shared_ptr control blocks) allocate from `resource`,
+    // which must not be null and must outlive the payload and every span pinned from it.
+    explicit PodPayload(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+        : resource_(resource), buffer_(makeBuffer(resource, InitialCapacity)) {}
 
     std::type_info const& type() const noexcept override { return typeid(T); }
     bool matches(std::type_info const& ti) const noexcept override { return ti == typeid(T); }
@@ -121,8 +124,9 @@ public:
         return tail >= head ? tail - head : 0;
     }
 
-    static std::shared_ptr<PodPayloadBase> CreateShared() {
-        return std::make_shared<PodPayload<T>>();
+    // The payload, its control block and its buffers live on `resource`.
+    static std::shared_ptr<PodPayloadBase> CreateShared(std::pmr::memory_resource* resource) {
+        return std::allocate_shared<PodPayload<T>>(std::pmr::polymorphic_allocator<PodPayload<T>>{resource}, resource);
     }
 
     static InputMetadata const& StaticMetadata() {
@@ -228,7 +232,7 @@ public:
         }
         std::span<const T> sp;
         if (tail > head) {
-            sp = std::span<const T>(buf->data.get() + head, tail - head);
+            sp = std::span<const T>(buf->data + head, tail - head);
         }
         fn(sp);
         return std::nullopt;
@@ -245,7 +249,7 @@ public:
         }
         std::span<T> sp;
         if (tail > head) {
-            sp = std::span<T>(buf->data.get() + head, tail - head);
+            sp = std::span<T>(buf->data + head, tail - head);
         }
         {
             EditScope edit(*this);
@@ -286,7 +290,7 @@ public:
         }
         std::span<const T> sp;
         if (tail > head) {
-            sp = std::span<const T>(buf->data.get() + head, tail - head);
+            sp = std::span<const T>(buf->data + head, tail - head);
         }
         fn(static_cast<void const*>(sp.data()), sp.size(), std::static_pointer_cast<void>(buf));
         return std::nullopt;
@@ -301,7 +305,7 @@ public:
         }
         std::span<T> sp;
         if (tail > head) {
-            sp = std::span<T>(buf->data.get() + head, tail - head);
+            sp = std::span<T>(buf->data + head, tail - head);
         }
         {
             EditScope edit(*this);
@@ -322,7 +326,7 @@ public:
         auto start = std::max(head, startIndex);
         std::span<const T> sp;
         if (tail > start) {
-            sp = std::span<const T>(buf->data.get() + start, tail - start);
+            sp = std::span<const T>(buf->data + start, tail - start);
         }
         fn(static_cast<void const*>(sp.data()), sp.size());
         return std::nullopt;
@@ -339,7 +343,7 @@ public:
         auto start = std::max(head, startIndex);
         std::span<T> sp;
         if (tail > start) {
-            sp = std::span<T>(buf->data.get() + start, tail - start);
+            sp = std::span<T>(buf->data + start, tail - start);
         }
         {
             EditScope edit(*this);
@@ -360,7 +364,7 @@ public:
         auto start = std::max(head, startIndex);
         std::span<const T> sp;
         if (tail > start) {
-            sp = std::span<const T>(buf->data.get() + start, tail - start);
+            sp = std::span<const T>(buf->data + start, tail - start);
         }
         fn(static_cast<void const*>(sp.data()), sp.size(), std::static_pointer_cast<void>(buf));
         return std::nullopt;
@@ -377,7 +381,7 @@ public:
         auto start = std::max(head, startIndex);
         std::span<T> sp;
         if (tail > start) {
-            sp = std::span<T>(buf->data.get() + start, tail - start);
+            sp = std::span<T>(buf->data + start, tail - start);
         }
         {
             EditScope edit(*this);
@@ -417,7 +421,7 @@ public:
             auto tail = tail_.load(std::memory_order_acquire);
             if (tail < buf->capacity) {
                 if (tail_.compare_exchange_weak(tail, tail + 1, std::memory_order_acq_rel)) {
-                    return Reservation{static_cast<void*>(buf->data.get() + tail), tail};
+                    return Reservation{static_cast<void*>(buf->data + tail), tail};
                 }
                 continue;
             }
@@ -434,7 +438,7 @@ public:
             auto tail = tail_.load(std::memory_order_acquire);
             if (tail + count <= buf->capacity) {
                 if (tail_.compare_exchange_weak(tail, tail + count, std::memory_order_acq_rel)) {
-                    return ReservationSpan{static_cast<void*>(buf->data.get() + tail), tail, count};
+                    return ReservationSpan{static_cast<void*>(buf->data + tail), tail, count};
                 }
                 continue;
             }
@@ -503,12 +507,40 @@ public:
     }
 
 private:
+    // Element storage of one capacity generation, on the payload's resource. Readers pin it through
+    // the shared_ptr, so a retired buffer is freed when the last reader lets go, from whichever
+    // thread that is.
     struct Buffer {
-        explicit Buffer(std::size_t cap)
-            : capacity(cap), data(std::make_unique<T[]>(cap)) {}
-        std::size_t               capacity;
-        std::unique_ptr<T[]>      data;
+        // Elements are value-initialized, as std::make_unique<T[]> did.
+        Buffer(std::pmr::memory_resource* resourceIn, std::size_t cap)
+            : capacity(cap), data(allocateArray(resourceIn, cap)), resource(resourceIn) {}
+        ~Buffer() {
+            std::destroy_n(this->data, this->capacity);
+            this->resource->deallocate(this->data, this->capacity * sizeof(T), alignof(T));
+        }
+        Buffer(Buffer const&)            = delete;
+        Buffer& operator=(Buffer const&) = delete;
+
+        std::size_t                capacity;
+        T*                         data;
+        std::pmr::memory_resource* resource;
+
+    private:
+        static auto allocateArray(std::pmr::memory_resource* resource, std::size_t count) -> T* {
+            auto* raw = static_cast<T*>(resource->allocate(count * sizeof(T), alignof(T)));
+            try {
+                std::uninitialized_value_construct_n(raw, count);
+            } catch (...) {
+                resource->deallocate(raw, count * sizeof(T), alignof(T));
+                throw;
+            }
+            return raw;
+        }
     };
+
+    static auto makeBuffer(std::pmr::memory_resource* resource, std::size_t capacity) -> std::shared_ptr<Buffer> {
+        return std::allocate_shared<Buffer>(std::pmr::polymorphic_allocator<Buffer>{resource}, resource, capacity);
+    }
 
     mutable std::atomic<std::uint32_t> mutableEditors_{0};
     static constexpr std::size_t InitialCapacity = 1024;
@@ -536,7 +568,7 @@ private:
         std::size_t newCap = buf->capacity * 2;
         if (newCap <= needed)
             newCap = needed + 1;
-        auto newBuf = std::make_shared<Buffer>(newCap);
+        auto newBuf = makeBuffer(this->resource_, newCap);
         auto tail   = tail_.load(std::memory_order_acquire);
         auto copyUpTo = std::min(tail, buf->capacity);
         for (std::size_t i = 0; i < copyUpTo; ++i) {
@@ -545,6 +577,7 @@ private:
         std::atomic_store_explicit(&buffer_, newBuf, std::memory_order_release);
     }
 
+    std::pmr::memory_resource*      resource_;
     mutable std::shared_ptr<Buffer> buffer_;
     std::atomic<std::size_t>                     head_{0};
     std::atomic<std::size_t>                     tail_{0};

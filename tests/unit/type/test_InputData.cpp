@@ -18,7 +18,7 @@ TEST_CASE("Pod preferred types wire POD factory and point to object") {
     CHECK(data.metadata.podPreferred);
     REQUIRE(data.metadata.createPodPayload != nullptr);
 
-    auto payload = data.metadata.createPodPayload();
+    auto payload = data.metadata.createPodPayload(std::pmr::get_default_resource());
     REQUIRE(payload != nullptr);
     CHECK(payload->matches(typeid(int)));
 }

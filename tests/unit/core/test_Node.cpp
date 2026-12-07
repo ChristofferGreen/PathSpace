@@ -2,20 +2,23 @@
 
 #include "third_party/doctest.h"
 
+#include <memory_resource>
+
 using namespace SP;
 
 TEST_SUITE("core.node") {
-TEST_CASE("operator new/delete handles size mismatches and nullptr") {
-    void* raw = Node::operator new(sizeof(Node) + 8);
-    REQUIRE(raw != nullptr);
-
-    Node::operator delete(raw, sizeof(Node) + 8);
-    Node::operator delete(nullptr);
-
-    Node* node = new Node();
-    REQUIRE(node != nullptr);
-    Node::operator delete(node, sizeof(Node));
-    Node::operator delete(nullptr, sizeof(Node));
+TEST_CASE("ResourcePtr frees resource objects and adopts heap objects") {
+    std::pmr::monotonic_buffer_resource arena;
+    {
+        auto onArena = makeOnResource<Node>(&arena, &arena);
+        CHECK(onArena.get_deleter().resource == &arena);
+        CHECK(onArena->memoryResource() == &arena);
+    }
+    ResourcePtr<Node> adopted = std::make_unique<Node>();
+    CHECK(adopted.get_deleter().resource == nullptr);
+    adopted.reset();
+    ResourcePtr<Node> empty;
+    CHECK(empty == nullptr);
 }
 
 TEST_CASE("getOrCreateChild registers and returns child") {
@@ -57,7 +60,7 @@ TEST_CASE("Node child management and payload helpers") {
     node.clearLocal();
     CHECK_FALSE(node.hasData());
 
-    node.podPayload = PodPayload<int>::CreateShared();
+    node.podPayload = PodPayload<int>::CreateShared(std::pmr::get_default_resource());
     CHECK(node.hasData());
     node.clearLocal();
     CHECK_FALSE(node.hasData());

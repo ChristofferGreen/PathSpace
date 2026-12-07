@@ -195,6 +195,20 @@ if(NOT PATHSPACE_ENABLE_LOG_DEBUG)
   )
 endif()
 
+# Global-heap accounting: replaces operator new/delete, so it is its own executable and the main
+# test binary keeps the toolchain's (and the sanitizers') allocation functions.
+add_executable(PathSpaceHeapTests
+  test_main.cpp
+  heap/GlobalHeapCounter.cpp
+  heap/test_PathSpaceGlobalHeap.cpp
+)
+target_include_directories(PathSpaceHeapTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unit ${CMAKE_CURRENT_SOURCE_DIR}/heap)
+pathspace_enable_warnings(PathSpaceHeapTests)
+target_link_libraries(PathSpaceHeapTests PRIVATE PathSpace)
+if(PATHSPACE_NEEDS_EXPECTED_SHIM)
+  target_compile_definitions(PathSpaceHeapTests PRIVATE PATHSPACE_NEEDS_EXPECTED_SHIM=1)
+endif()
+
 include(CTest)
 
 set(PATHSPACE_TEST_RUNNER "${PROJECT_SOURCE_DIR}/scripts/run-test-with-logs.sh")
@@ -223,4 +237,15 @@ if(_PATHSPACE_HAVE_TEST_RUNNER)
   )
 
   set_tests_properties(PathSpaceTests PROPERTIES LABELS core)
+
+  add_test(NAME PathSpaceHeapTests
+    COMMAND "${PATHSPACE_TEST_RUNNER}"
+            --label PathSpaceHeapTests
+            --log-dir "${PATHSPACE_TEST_LOG_DIR}"
+            --timeout ${PATHSPACE_TEST_RUNNER_TIMEOUT}
+            --env MallocNanoZone=0
+            --
+            "$<TARGET_FILE:PathSpaceHeapTests>"
+  )
+  set_tests_properties(PathSpaceHeapTests PROPERTIES LABELS core)
 endif()

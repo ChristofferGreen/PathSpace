@@ -21,12 +21,29 @@ auto value = space.read<int>("/sensors/a");
 The same resource can be attached to a shared context for spaces that share one: `context->setMemoryResource(&res)` (null is rejected with `InvalidError`), then `PathSpace{context, prefix}`. Spaces read the context's resource when they are constructed.
 
 ## What allocates from the resource
-- The children map of every node (map entries and path component names).
-- Child nodes created below the root get the same resource as their parent.
-- The serialized payload buffer (`SlidingBuffer`) of every node.
+Everything a space stores for its tree and values:
+- The `Node` objects below the root (about 2 KB each) and the children map of every node (map entries and path component names). Child nodes get the same resource as their parent. The root node is part of the `PathSpace` object itself.
+- Generic payloads: the `NodeData` object, its serialized byte buffer (`SlidingBuffer`), its type, task, future and value-size queues and its nested-space slots.
+- POD fast-path lanes (`PodPayload<T>`, used for trivially copyable values such as `int`): the lane object, its `shared_ptr` control block and its element buffers (1,024 elements at first, doubled on growth), plus the staging buffer used when a lane is moved to generic storage.
 - Copies: `PathSpace(PathSpace const&)`, `clone()` and the nested spaces a copy creates use the source's resource. Assigning (`a = b`) keeps `a`'s own resource.
 
-Not covered (global allocator): the `Node` objects themselves (about 2 KB each), the POD fast-path lanes used for trivially copyable values such as `int`, the per-node type/task/future queues, task control blocks, the wait registry and temporary buffers used while serializing. A custom resource therefore bounds the dominant tree and payload storage, not every byte the process allocates.
+With the default resource (`std::pmr::new_delete_resource()`), freed `Node` blocks are kept on a process-wide free list and reused, as before (it saves about 2% of the instructions of building a tree). Any other resource sees every `Node` allocation and deallocation.
+
+## What stays on the global heap, and why
+A counting resource in front of a space sees every allocation above; `tests/heap/test_PathSpaceGlobalHeap.cpp` counts what still goes to `operator new` on the calling thread. Inserting, reading and taking values (POD, `std::string`, trivially copyable structs) on new and existing paths makes no global allocation. What remains:
+
+| Allocation | When | Why it is not on the space's resource |
+|---|---|---|
+| Liveness flag, `PathSpaceContext`, its wait registry and waker (4 allocations) | Constructing a space, copy, clone | Shared by reference with nested spaces, tasks and handles that can outlive the space (a nested space taken out of its parent keeps the context). Their storage must not depend on the resource's lifetime. |
+| Wait registry entries | A blocking read/take registers a waiter | The registry belongs to the context and is shared across all spaces of that context, each of which can have a different resource. |
+| `Task` objects and their control blocks, executor queues | Inserting a callable | Created by `InputData` before the space sees them and shared with the executor (`TaskPool`), which serves many spaces. The space's queue of task handles is on the resource. |
+| Alpaca serialization buffer | Inserting or taking a value serialized through Alpaca (e.g. `std::vector<int>`) | Temporary, freed before the call returns. |
+| Path strings for nested spaces | Each operation forwarded into a nested space, notification paths of mounted spaces | Temporary per call. |
+| Error messages, `InsertReturn` vectors | Failed operations, inserts that mount spaces | Returned to the caller (or temporary). |
+| Values returned to the caller | Reading a `std::string`, container or `unique_ptr` | Owned by the caller, not by the space. |
+| Per-thread in-flight stack | First operation of a thread (and each deeper nesting level) | `thread_local`, shared by every space the thread touches; grows once. |
+| Snapshot buffers | `clone()`, copies, history journal | Temporary while copying. |
+| `TaskPool::Instance()` | First space without an explicit pool | Process-wide singleton. |
 
 ## Rules for the resource
 1. **Lifetime.** The caller owns the resource. It must outlive the space and everything allocated from it, including copies and clones. Declare it before the space (or keep it in a longer-lived scope). The context stores a raw pointer only.

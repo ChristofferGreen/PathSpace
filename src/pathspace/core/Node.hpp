@@ -2,12 +2,12 @@
 
 #include "core/NodeData.hpp"
 #include "core/PodPayload.hpp"
+#include "core/ResourcePtr.hpp"
 #include "path/TransparentString.hpp"
 
 #include <memory>
 #include <memory_resource>
 #include <mutex>
-#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,19 +38,46 @@ namespace SP {
  */
 
 
+struct Node;
+
+// Node storage on std::pmr::new_delete_resource() (the default resource) is recycled through a
+// process-wide free list; it saves about 2% of the instructions of building a tree, since a Node is
+// about 2 KB. Any other resource sees every Node allocation and deallocation. Defined below Node.
+template <>
+struct ResourceStorage<Node> {
+    static auto allocate(std::pmr::memory_resource* resource) -> void*;
+    static void deallocate(std::pmr::memory_resource* resource, void* ptr) noexcept;
+
+private:
+    struct FreeList {
+        std::mutex         mutex;
+        std::vector<void*> blocks;
+    };
+    static auto freeList() -> FreeList& {
+        static FreeList list{};
+        return list;
+    }
+};
+
 struct Node final {
     // log2 of the shard count of parallel_node_hash_map: 4 means 16 submaps. Every Node embeds all of
     // its submaps (about 112 bytes each), so this exponent sets sizeof(Node): 12 meant 4096 submaps
     // and roughly 450 KB per node.
     static constexpr int DefaultSubmaps = 4;
 
-    // Keys and map nodes allocate from the node's memory resource.
+    // Keys, map nodes and the child Node objects allocate from the node's memory resource.
+    // Children are freed through their own resource (Node::memoryResource), so the owning pointer
+    // needs no stored resource and stays one pointer wide.
+    struct ChildDelete {
+        void operator()(Node* child) const noexcept;
+    };
+    using ChildPtr    = std::unique_ptr<Node, ChildDelete>;
     using ChildrenMap = phmap::parallel_node_hash_map<
         std::pmr::string,
-        std::unique_ptr<Node>,
+        ChildPtr,
         TransparentStringHash,
         std::equal_to<>,
-        std::pmr::polymorphic_allocator<std::pair<const std::pmr::string, std::unique_ptr<Node>>>,
+        std::pmr::polymorphic_allocator<std::pair<const std::pmr::string, ChildPtr>>,
         DefaultSubmaps,
         std::mutex>;
 
@@ -60,12 +87,15 @@ struct Node final {
     // Protects payload members; children has its own internal sharding locks.
     mutable std::mutex payloadMutex;
 
-    // Data payload at this node (if present)
-    std::unique_ptr<NodeData> data;
+    // Data payload at this node (if present). Created with makeData(), it lives on the node's
+    // resource; a NodeData from std::make_unique can still be assigned and is freed with delete.
+    ResourcePtr<NodeData> data;
+    // POD fast-path lane, created on the node's resource (PodPayload<T>::CreateShared).
     std::shared_ptr<PodPayloadBase> podPayload;
 
-    // The children map (and, through getOrCreateChild, the whole subtree below) allocates from
-    // `resource`, which must not be null and must outlive the node.
+    // The children map, the child Node objects (and, through getOrCreateChild, the whole subtree
+    // below) and the payloads allocate from `resource`, which must not be null and must outlive
+    // the node.
     explicit Node(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
         : children(0,
                    ChildrenMap::hasher{},
@@ -78,46 +108,12 @@ struct Node final {
         return this->children.get_allocator().resource();
     }
 
-    static void* operator new(std::size_t size) {
-        if (size != sizeof(Node)) {
-            return ::operator new(size);
-        }
-        auto& pool = nodePool();
-        {
-            std::lock_guard<std::mutex> guard(pool.mutex);
-            if (!pool.freeList.empty()) {
-                void* ptr = pool.freeList.back();
-                pool.freeList.pop_back();
-                return ptr;
-            }
-        }
-        return ::operator new(size);
-    }
-
-    static void operator delete(void* ptr) noexcept {
-        if (!ptr) {
-            return;
-        }
-        auto& pool = nodePool();
-        {
-            std::lock_guard<std::mutex> guard(pool.mutex);
-            pool.freeList.push_back(ptr);
-        }
-    }
-
-    static void operator delete(void* ptr, std::size_t size) noexcept {
-        if (!ptr) {
-            return;
-        }
-        if (size != sizeof(Node)) {
-            ::operator delete(ptr);
-            return;
-        }
-        auto& pool = nodePool();
-        {
-            std::lock_guard<std::mutex> guard(pool.mutex);
-            pool.freeList.push_back(ptr);
-        }
+    // A NodeData on this node's resource; `args` are forwarded ahead of the resource to one of
+    // NodeData's allocator-extended constructors.
+    template <typename... Args>
+    [[nodiscard]] auto makeData(Args&&... args) const -> ResourcePtr<NodeData> {
+        auto* const resource = this->memoryResource();
+        return makeOnResource<NodeData>(resource, std::forward<Args>(args)..., resource);
     }
 
     // Structural queries
@@ -136,7 +132,7 @@ struct Node final {
             name,
             [&](auto& entry) { result = entry.second.get(); },
             [&](auto const& construct) {
-                auto child = std::make_unique<Node>(resource);
+                ChildPtr child{makeOnResource<Node>(resource, resource).release()};
                 result     = child.get();
                 construct(std::piecewise_construct, std::forward_as_tuple(name), std::forward_as_tuple(std::move(child)));
             });
@@ -180,16 +176,38 @@ struct Node final {
         children.clear();
     }
 
-private:
-    struct NodePool {
-        std::mutex        mutex;
-        std::vector<void*> freeList;
-    };
-
-    static auto nodePool() -> NodePool& {
-        static NodePool pool{};
-        return pool;
-    }
 };
+
+inline void Node::ChildDelete::operator()(Node* child) const noexcept {
+    auto* const resource = child->memoryResource();
+    std::destroy_at(child);
+    ResourceStorage<Node>::deallocate(resource, child);
+}
+
+inline auto ResourceStorage<Node>::allocate(std::pmr::memory_resource* resource) -> void* {
+    if (resource == std::pmr::new_delete_resource()) {
+        auto& list = freeList();
+        std::lock_guard<std::mutex> guard(list.mutex);
+        if (!list.blocks.empty()) {
+            void* block = list.blocks.back();
+            list.blocks.pop_back();
+            return block;
+        }
+    }
+    return resource->allocate(sizeof(Node), alignof(Node));
+}
+
+inline void ResourceStorage<Node>::deallocate(std::pmr::memory_resource* resource, void* ptr) noexcept {
+    if (resource == std::pmr::new_delete_resource()) {
+        auto& list = freeList();
+        std::lock_guard<std::mutex> guard(list.mutex);
+        try {
+            list.blocks.push_back(ptr);
+            return;
+        } catch (...) { // NOLINT(bugprone-empty-catch): the list could not grow; free the block instead
+        }
+    }
+    resource->deallocate(ptr, sizeof(Node), alignof(Node));
+}
 
 } // namespace SP

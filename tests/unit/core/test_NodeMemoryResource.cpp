@@ -64,4 +64,28 @@ TEST_CASE("clearRecursive returns child storage to the resource") {
     CHECK_FALSE(node.hasChildren());
     CHECK(counting.liveAllocations() < liveBefore);
 }
+
+TEST_CASE("child nodes, payloads and POD lanes live on the node's resource") {
+    CountingMemoryResource counting;
+    {
+        Node       root{&counting};
+        auto const empty = counting.liveBytes();
+        Node&      child = root.getOrCreateChild("alpha");
+        CHECK(counting.liveBytes() - empty >= sizeof(Node)); // the child Node object itself
+
+        auto const beforeData = counting.allocations();
+        child.data            = child.makeData();
+        CHECK(child.data.get_deleter().resource == &counting);
+        CHECK(child.data->memoryResource() == &counting);
+        CHECK(counting.allocations() > beforeData);
+
+        auto const beforeLane = counting.liveBytes();
+        root.podPayload       = PodPayload<int>::CreateShared(&counting);
+        int const value       = 7;
+        CHECK(root.podPayload->pushValue(&value));
+        CHECK(counting.liveBytes() - beforeLane >= 1024 * sizeof(int)); // lane object plus its first buffer
+    }
+    CHECK(counting.liveAllocations() == 0);
+    CHECK(counting.liveBytes() == 0);
+}
 }

@@ -98,12 +98,12 @@ NodeData::NodeData(NodeData const& other)
 
 NodeData::NodeData(NodeData const& other, std::pmr::memory_resource* resource)
     : data(other.data, resource),
-      types(other.types),
-      tasks(other.tasks),
-      futures(other.futures),
-      anyFutures(other.anyFutures),
-      valueSizes(other.valueSizes),
-      nestedSlots{} {
+      types(other.types, resource),
+      tasks(other.tasks, resource),
+      futures(other.futures, resource),
+      anyFutures(other.anyFutures, resource),
+      valueSizes(other.valueSizes, resource),
+      nestedSlots(resource) {
     if (other.hasNestedSpaces()) {
         sp_log("NodeData copy dropped nested PathSpaces (not copyable)", "NodeData");
         dropNestedTypes();
@@ -112,12 +112,16 @@ NodeData::NodeData(NodeData const& other, std::pmr::memory_resource* resource)
 
 NodeData::NodeData(NodeData&& other, std::pmr::memory_resource* resource) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved): members are moved individually
     : data(std::move(other.data), resource),
-      types(std::move(other.types)),
-      tasks(std::move(other.tasks)),
-      futures(std::move(other.futures)),
-      anyFutures(std::move(other.anyFutures)),
-      valueSizes(std::move(other.valueSizes)),
-      nestedSlots(std::move(other.nestedSlots)) {
+      types(std::move(other.types), resource),
+      tasks(std::move(other.tasks), resource),
+      futures(std::move(other.futures), resource),
+      anyFutures(std::move(other.anyFutures), resource),
+      valueSizes(std::move(other.valueSizes), resource),
+      nestedSlots(std::move(other.nestedSlots), resource) {
+}
+
+auto NodeData::makeNestedSlot() const -> std::shared_ptr<NestedSlot> {
+    return std::allocate_shared<NestedSlot>(std::pmr::polymorphic_allocator<NestedSlot>{this->memoryResource()});
 }
 
 NodeData& NodeData::operator=(NodeData const& other) {
@@ -728,7 +732,7 @@ auto NodeData::takeNestedAt(std::size_t index) -> std::unique_ptr<PathSpaceBase>
 }
 
 auto NodeData::appendNested(std::unique_ptr<PathSpaceBase> space) -> void {
-    auto slot = std::make_shared<NestedSlot>();
+    auto slot = makeNestedSlot();
     slot->ptr = std::move(space);
     slot->self = slot;
     nestedSlots.push_back(std::move(slot));
@@ -743,7 +747,7 @@ auto NodeData::emplaceNestedAt(std::size_t index, std::unique_ptr<PathSpaceBase>
     }
     auto& slot = nestedSlots[index];
     if (!slot) {
-        slot = std::make_shared<NestedSlot>();
+        slot = makeNestedSlot();
         slot->self = slot;
     }
     if (slot->ptr != nullptr) {
@@ -858,7 +862,7 @@ std::optional<std::vector<std::byte>> NodeData::serializeSnapshot() const {
     // Preserve their metadata to maintain queue ordering; the actual nested payloads are
     // re-attached after deserialization. Execution payloads cannot be serialized, so drop
     // them while retaining any adjacent values.
-    std::deque<ElementType> typesForSnapshot = this->types;
+    std::pmr::deque<ElementType> typesForSnapshot = this->types; // temporary: default resource
     if (!this->tasks.empty() || !this->futures.empty() || !this->anyFutures.empty()) {
         typesForSnapshot.erase(std::remove_if(typesForSnapshot.begin(),
                                               typesForSnapshot.end(),
@@ -928,7 +932,7 @@ std::optional<NodeData> NodeData::deserializeSnapshot(std::span<const std::byte>
     if (count > bytes.size() / TypeEntryBytes)
         return std::nullopt;
 
-    std::deque<ElementType> restoredTypes;
+    std::pmr::deque<ElementType> restoredTypes;
     restoredTypes.resize(count);
     for (std::uint32_t i = 0; i < count; ++i) {
         auto typePtrOpt   = readScalar<std::uintptr_t>(bytes);
@@ -988,7 +992,7 @@ std::optional<NodeData> NodeData::deserializeSnapshot(std::span<const std::byte>
         if (type.category != DataCategory::UniquePtr)
             continue;
         for (std::size_t i = 0; i < type.elements; ++i) {
-            auto slot = std::make_shared<NestedSlot>();
+            auto slot = node.makeNestedSlot();
             slot->self = slot;
             node.nestedSlots.push_back(std::move(slot));
         }

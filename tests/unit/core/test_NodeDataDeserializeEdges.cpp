@@ -32,11 +32,11 @@ struct SP::Testing::PrivateAccess<NodeDataDeserializeEdgesTag> {
     using NestedSlot = NodeData::NestedSlot;
 
     static auto buffer(NodeData& node) -> SlidingBuffer& { return node.data; }
-    static auto types(NodeData& node) -> std::deque<ElementType>& { return node.types; }
-    static auto tasks(NodeData& node) -> std::deque<std::shared_ptr<Task>>& { return node.tasks; }
-    static auto futures(NodeData& node) -> std::deque<Future>& { return node.futures; }
-    static auto valueSizes(NodeData& node) -> std::deque<std::size_t>& { return node.valueSizes; }
-    static auto nestedSlots(NodeData& node) -> std::vector<std::shared_ptr<NestedSlot>>& { return node.nestedSlots; }
+    static auto types(NodeData& node) -> std::pmr::deque<ElementType>& { return node.types; }
+    static auto tasks(NodeData& node) -> std::pmr::deque<std::shared_ptr<Task>>& { return node.tasks; }
+    static auto futures(NodeData& node) -> std::pmr::deque<Future>& { return node.futures; }
+    static auto valueSizes(NodeData& node) -> std::pmr::deque<std::size_t>& { return node.valueSizes; }
+    static auto nestedSlots(NodeData& node) -> std::pmr::vector<std::shared_ptr<NestedSlot>>& { return node.nestedSlots; }
     static auto popType(NodeData& node) -> void { node.popType(); }
 
     static auto storage(SlidingBuffer& buffer) -> std::pmr::vector<std::uint8_t>& { return buffer.storage; }

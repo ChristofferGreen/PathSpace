@@ -35,9 +35,12 @@ struct NodeData {
     template <typename Tag> friend struct ::SP::Testing::PrivateAccess;
 
     NodeData() = default;
-    // The serialized byte buffer allocates from `resource` (non-null, must outlive the NodeData).
-    explicit NodeData(std::pmr::memory_resource* resource) : data(resource) {}
-    // Allocator-extended copy/move: the new payload's byte buffer allocates from `resource`.
+    // The serialized byte buffer, the type/task/future/size queues and the nested-space slots
+    // allocate from `resource` (non-null, must outlive the NodeData).
+    explicit NodeData(std::pmr::memory_resource* resource)
+        : data(resource), types(resource), tasks(resource), futures(resource), anyFutures(resource),
+          valueSizes(resource), nestedSlots(resource) {}
+    // Allocator-extended copy/move: the new payload's storage allocates from `resource`.
     NodeData(NodeData const& other, std::pmr::memory_resource* resource);
     NodeData(NodeData&& other, std::pmr::memory_resource* resource);
     NodeData(InputData const& inputData);
@@ -82,7 +85,9 @@ struct NodeData {
                                      std::string const&                     newPrefix);
     auto append(NodeData const& other) -> std::optional<Error>;
     [[nodiscard]] auto valueCount() const -> std::size_t;
-    [[nodiscard]] auto typeSummary() const -> std::deque<ElementType> const& { return types; }
+    [[nodiscard]] auto typeSummary() const -> std::pmr::deque<ElementType> const& { return types; }
+    // Resource the payload's storage allocates from.
+    [[nodiscard]] auto memoryResource() const noexcept -> std::pmr::memory_resource* { return data.memoryResource(); }
     [[nodiscard]] auto rawBuffer() const -> std::span<std::uint8_t const> { return data.rawData(); }
     [[nodiscard]] auto rawBufferFrontOffset() const -> std::size_t { return data.virtualFront(); }
     [[nodiscard]] auto frontSerializedValueBytes() const
@@ -110,13 +115,16 @@ private:
         mutable std::condition_variable cv;
     };
 
-    SP::SlidingBuffer                  data;
-    std::deque<ElementType>            types;
-    std::deque<std::shared_ptr<Task>>  tasks;   // NodeData is the primary owner of tasks
-    std::deque<Future>                 futures; // Aligned with tasks; lightweight handles for result readiness
-    std::deque<FutureAny>              anyFutures; // Aligned with tasks (invalid handle for untyped tasks)
-    std::deque<std::size_t>            valueSizes; // Serialized byte lengths for non-execution values
-    std::vector<std::shared_ptr<NestedSlot>> nestedSlots;
+    // A slot (and its shared_ptr control block) on the payload's resource.
+    [[nodiscard]] auto makeNestedSlot() const -> std::shared_ptr<NestedSlot>;
+
+    SP::SlidingBuffer                       data;
+    std::pmr::deque<ElementType>            types;
+    std::pmr::deque<std::shared_ptr<Task>>  tasks;   // NodeData is the primary owner of tasks
+    std::pmr::deque<Future>                 futures; // Aligned with tasks; lightweight handles for result readiness
+    std::pmr::deque<FutureAny>              anyFutures; // Aligned with tasks (invalid handle for untyped tasks)
+    std::pmr::deque<std::size_t>            valueSizes; // Serialized byte lengths for non-execution values
+    std::pmr::vector<std::shared_ptr<NestedSlot>> nestedSlots;
 
     void removeNestedTypeAt(std::size_t nestedIndex);
     [[nodiscard]] std::optional<Error> validateNested(std::unique_ptr<PathSpaceBase> const& space) const;

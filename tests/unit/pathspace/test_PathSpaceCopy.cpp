@@ -24,8 +24,8 @@ template <>
 struct SP::Testing::PrivateAccess<PathSpaceCopyTag> {
     using NestedSlot = NodeData::NestedSlot;
 
-    static auto nestedSlots(NodeData& data) -> std::vector<std::shared_ptr<NestedSlot>>& { return data.nestedSlots; }
-    static auto types(NodeData& data) -> std::deque<ElementType>& { return data.types; }
+    static auto nestedSlots(NodeData& data) -> std::pmr::vector<std::shared_ptr<NestedSlot>>& { return data.nestedSlots; }
+    static auto types(NodeData& data) -> std::pmr::deque<ElementType>& { return data.types; }
 };
 
 TEST_SUITE("pathspace.copy") {

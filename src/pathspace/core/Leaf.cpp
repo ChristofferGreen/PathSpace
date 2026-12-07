@@ -40,7 +40,7 @@ auto Leaf::ensureNodeData(Node& n, InputData const& inputData, InsertReturn& ret
     {
         std::lock_guard<std::mutex> lg(n.payloadMutex);
         if (!n.data) {
-            auto data = std::make_unique<NodeData>(n.memoryResource());
+            auto data = n.makeData();
             if (auto err = data->serialize(inputData); err.has_value()) {
                 ret.errors.emplace_back(*err);
                 return nullptr;
@@ -90,7 +90,7 @@ auto appendPayload(Node& node, NodeData const& payload, InsertReturn& ret) -> bo
         return false;
     }
     if (!node.data) {
-        node.data = std::make_unique<NodeData>(payload, node.memoryResource());
+        node.data = node.makeData(payload);
     } else {
         if (auto error = node.data->append(payload); error.has_value()) {
             ret.errors.emplace_back(error.value());
@@ -148,7 +148,7 @@ static auto ensurePodPayload(Node& node, InputData const& inputData) -> std::sha
     if (!inputData.metadata.createPodPayload) {
         return {};
     }
-    auto payload    = inputData.metadata.createPodPayload();
+    auto payload    = inputData.metadata.createPodPayload(node.memoryResource());
     node.podPayload = payload;
     return payload;
 }
@@ -360,9 +360,9 @@ auto migratePodToNodeData(Node& node, InsertReturn& ret) -> bool {
     payload->freezeForUpgrade();
     auto const& meta      = payload->podMetadata();
     auto        elemBytes = payload->elementSize();
-    std::vector<std::byte> buffer(elemBytes);
+    std::pmr::vector<std::byte> buffer(elemBytes, node.memoryResource());
 
-    auto data = std::make_unique<NodeData>(node.memoryResource());
+    auto data = node.makeData();
     for (;;) {
         auto err = payload->takeTo(buffer.data());
         if (err) {

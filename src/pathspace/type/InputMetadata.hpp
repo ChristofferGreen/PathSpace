@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <type_traits>
 #include <typeinfo>
@@ -36,7 +37,7 @@ struct InputMetadata {
     std::optional<Error> (*deserializePop)(void* obj, SP::SlidingBuffer&)    = nullptr;
     bool podPreferred                                        = false;
     // Factory to create a PodPayload for this metadata type when podPreferred is true.
-    std::shared_ptr<PodPayloadBase> (*createPodPayload)()    = nullptr;
+    std::shared_ptr<PodPayloadBase> (*createPodPayload)(std::pmr::memory_resource*) = nullptr;
 
     // Optional span callbacks (set by PathSpace span overloads; ignored for generic reads).
     std::function<void(void const*, std::size_t)> spanReader;

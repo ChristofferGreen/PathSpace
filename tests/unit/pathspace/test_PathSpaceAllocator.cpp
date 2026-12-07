@@ -201,4 +201,53 @@ TEST_CASE("a monotonic arena behind LockedMemoryResource outlives the space and 
     CHECK(upstream.liveAllocations() == 0);
 }
 
+TEST_CASE("node objects, POD lanes and payload queues come from the space's resource") {
+    CountingMemoryResource counting;
+    {
+        PathSpace space{counting};
+        REQUIRE(space.insert("/lane", 1).errors.empty());
+        // The child Node object and the lane's first element buffer are both on the resource.
+        CHECK(counting.liveBytes() >= sizeof(SP::Node) + 1024 * sizeof(int));
+
+        auto const beforeGeneric = counting.liveAllocations();
+        REQUIRE(space.insert("/generic", std::string(64, 'g')).errors.empty());
+        // Node, map entry, NodeData, its byte buffer and its type and size queues.
+        CHECK(counting.liveAllocations() - beforeGeneric >= 5);
+    }
+    CHECK(counting.liveAllocations() == 0);
+    CHECK(counting.liveBytes() == 0);
+}
+
+TEST_CASE("executions, nested spaces, upgraded lanes and clones return everything to the resource") {
+    CountingMemoryResource counting;
+    {
+        PathSpace space{counting};
+        REQUIRE(space.insert("/exec", [] { return 7; }).errors.empty());
+        CHECK(space.read<int>("/exec", Block{}).value() == 7);
+
+        REQUIRE(space.insert("/mount", std::make_unique<PathSpace>(counting)).nbrSpacesInserted == 1);
+        REQUIRE(space.insert("/mount/inner", 5).errors.empty());
+
+        REQUIRE(space.insert("/mixed", 1).errors.empty());
+        REQUIRE(space.insert("/mixed", 2.5).errors.empty()); // moves the POD lane to generic storage
+        REQUIRE(space.insert("/mixed", 3).errors.empty());
+        CHECK(space.take<int>("/mixed").value() == 1);
+
+        for (int i = 0; i < 64; ++i) { // grows a lane past its first buffer
+            REQUIRE(space.insert("/many/" + std::to_string(i % 4), i).errors.empty());
+        }
+        for (int i = 0; i < 2048; ++i) {
+            REQUIRE(space.insert("/grow", i).errors.empty());
+        }
+
+        PathSpace copy = space.clone();
+        CHECK(copy.read<int>("/mount/inner").value() == 5);
+        CHECK(copy.read<int>("/grow").value() == 0);
+        auto const whileAlive = counting.liveAllocations();
+        CHECK(whileAlive > 0);
+    }
+    CHECK(counting.liveAllocations() == 0);
+    CHECK(counting.liveBytes() == 0);
+}
+
 TEST_SUITE_END();

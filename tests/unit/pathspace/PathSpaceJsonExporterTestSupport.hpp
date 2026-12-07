@@ -34,8 +34,8 @@ template <>
 struct SP::Testing::PrivateAccess<PathSpaceJsonExporterTestSupport::PrivateAccessTag> {
     static auto buffer(NodeData& data) -> SlidingBuffer& { return data.data; }
     static auto frontOffset(SlidingBuffer& buffer) -> std::size_t& { return buffer.frontOffset; }
-    static auto types(NodeData& data) -> std::deque<ElementType>& { return data.types; }
-    static auto valueSizes(NodeData& data) -> std::deque<std::size_t>& { return data.valueSizes; }
+    static auto types(NodeData& data) -> std::pmr::deque<ElementType>& { return data.types; }
+    static auto valueSizes(NodeData& data) -> std::pmr::deque<std::size_t>& { return data.valueSizes; }
 };
 
 using Access = SP::Testing::PrivateAccess<PathSpaceJsonExporterTestSupport::PrivateAccessTag>;

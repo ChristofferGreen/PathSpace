@@ -292,7 +292,7 @@ auto UndoableSpace::applyJournalNodeData(UndoJournalRootState& state,
             beforeBytes = payloadBytes(*node->data);
         }
         if (data.has_value()) {
-            node->data = std::make_unique<NodeData>(data.value(), node->memoryResource());
+            node->data = node->makeData(data.value());
         } else {
             node->data.reset();
         }

@@ -204,7 +204,7 @@ auto waitSafetyRecheckInterval() -> std::chrono::milliseconds {
     return interval;
 }
 
-auto countCategory(std::deque<ElementType> const& types, DataCategory category) -> std::size_t {
+auto countCategory(std::pmr::deque<ElementType> const& types, DataCategory category) -> std::size_t {
     std::size_t total = 0;
     for (auto const& t : types) {
         if (t.category == category) {
@@ -1024,7 +1024,7 @@ void PathSpace::copyFrom(PathSpace const& other, CopyStats* stats) {
                     if (snapshot) {
                         auto restored = NodeData::deserializeSnapshot(*snapshot);
                         if (restored) {
-                            dst.data = std::make_unique<NodeData>(std::move(*restored), dst.memoryResource());
+                            dst.data = dst.makeData(std::move(*restored));
                             local.payloadsCopied += 1;
                             local.valuesCopied += dst.data->valueCount();
                             snapshotRestored = true;
@@ -1059,7 +1059,7 @@ void PathSpace::copyFrom(PathSpace const& other, CopyStats* stats) {
                     if (spanErr.has_value() || !ok) {
                         local.payloadsSkipped += 1;
                     } else {
-                        dst.data = std::make_unique<NodeData>(std::move(tmp), dst.memoryResource());
+                        dst.data = dst.makeData(std::move(tmp));
                         local.payloadsCopied += 1;
                         local.valuesCopied += dst.data->valueCount();
                         snapshotRestored = true;
@@ -1068,7 +1068,7 @@ void PathSpace::copyFrom(PathSpace const& other, CopyStats* stats) {
             }
 
             if (!snapshotRestored && !nestedSpaces.empty() && !dst.data) {
-                dst.data = std::make_unique<NodeData>(dst.memoryResource());
+                dst.data = dst.makeData();
             }
 
             for (std::size_t idx = 0; idx < nestedSpaces.size(); ++idx) {
@@ -1085,7 +1085,7 @@ void PathSpace::copyFrom(PathSpace const& other, CopyStats* stats) {
                     nestedPtr->adoptContextAndPrefix(dstSpace->context, mountPrefix);
                     PathSpace* nestedRaw = nestedPtr.get();
                     if (!dst.data) {
-                        dst.data = std::make_unique<NodeData>(dst.memoryResource());
+                        dst.data = dst.makeData();
                     }
                     auto expectedSlots = countCategory(dst.data->typeSummary(), DataCategory::UniquePtr);
                     auto attached      = dst.data->nestedCount();
