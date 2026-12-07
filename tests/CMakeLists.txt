@@ -56,6 +56,7 @@ set(PATHSPACE_CORE_TEST_SOURCES
   unit/trace/test_PathSpaceTrace.cpp
   unit/pathspace/test_PathSpaceRead.cpp
   unit/pathspace/test_PathSpaceGlobWait.cpp
+  unit/pathspace/test_PathSpaceWaitUnified.cpp
   unit/pathspace/test_PathSpaceNestingBasic.cpp
   unit/pathspace/test_PathSpaceNestingIndexed.cpp
   unit/pathspace/test_PathSpaceNestingLifecycle.cpp

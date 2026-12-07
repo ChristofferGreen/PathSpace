@@ -192,6 +192,17 @@ private:
                                   CopyStats& stats);
     void retargetNestedMounts(Node const* node, std::string const& basePath);
 
+    // The one blocking loop (out() and spanPackMut()): register a waiter on `waitKey` (the space's
+    // current prefix is prepended), run `attempt`, and wait for a notification until `attempt`
+    // reports completion by returning true. Returns an error only for shutdown, clear(), a missing
+    // context or the deadline; `subject` names what was awaited in those messages. Defined in
+    // PathSpace.cpp, where its only callers are.
+    template <typename Attempt>
+    auto blockUntil(std::chrono::system_clock::time_point deadline,
+                    std::string_view                      waitKey,
+                    std::string_view                      subject,
+                    Attempt&&                             attempt) const -> std::optional<Error>;
+
     friend struct PathSpaceTestHelper; // unit tests
 
     // clear()/shutdown() handshake. activeOutCount counts the in()/out() calls in flight (the name

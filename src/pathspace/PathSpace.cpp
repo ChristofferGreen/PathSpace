@@ -214,6 +214,41 @@ auto countCategory(std::deque<ElementType> const& types, DataCategory category) 
     return total;
 }
 
+// Wait key for a blocking span pack: one pattern that covers all of its lanes. A single lane is
+// waited on directly; several lanes wait on "<deepest common ancestor>/**", which a write to any
+// lane wakes (see "Glob waiters" in docs/AI_Architecture.md). Writes elsewhere below that
+// ancestor cause a spurious retry at worst.
+auto packWaitKey(std::span<const std::string> paths) -> std::string {
+    if (paths.empty()) {
+        return "/";
+    }
+    if (paths.size() == 1) {
+        return paths.front();
+    }
+    // Longest prefix shared by all paths that ends at a component boundary.
+    std::string_view common = paths.front();
+    for (auto const& p : paths.subspan(1)) {
+        std::size_t n = 0;
+        while (n < common.size() && n < p.size() && common[n] == p[n]) {
+            ++n;
+        }
+        common = common.substr(0, n);
+    }
+    auto const atBoundary = [&](std::size_t n) {
+        return std::all_of(paths.begin(), paths.end(), [&](auto const& p) { return n == p.size() || p[n] == '/'; });
+    };
+    std::size_t length = common.size();
+    while (length > 0 && !atBoundary(length)) {
+        --length;
+    }
+    while (length > 0 && common[length - 1] == '/') {
+        --length;
+    }
+    std::string key{common.substr(0, length)};
+    key += "/**";
+    return key;
+}
+
 // Spaces on which the current thread has an in()/out() call in flight (innermost last). An insert
 // issued from inside such a call (for example from a span callback) is already protected by the
 // outer call's registration and must not wait for a clear() that is itself waiting for that call.
@@ -689,50 +724,68 @@ auto PathSpace::out(Iterator const& path, InputMetadata const& inputMetadata, Ou
             return error;
     }
 
-    auto const maxWait = blockingWaitBudget(options.timeout);
+    auto const maxWait  = blockingWaitBudget(options.timeout);
     auto const deadline = std::chrono::system_clock::now() + maxWait;
     sp_log("PathSpace::out waiting on: " + path.toString(), "PathSpace");
     sp_log(std::string("PathSpace::out block wait timeout(ms)=") + std::to_string(maxWait.count()), "PathSpace");
 
+    std::optional<Error> result;
+    auto const           waitKey = path.toString();
+    auto exit = this->blockUntil(deadline, waitKey, "data at path: " + waitKey, [&](std::shared_ptr<PathSpaceContext> const& ctx, std::string const& pfx) {
+        // The binding can change while blocked (re-home); the success notification follows it.
+        contextPtr = ctx;
+        prefixCopy = pfx;
+        auto attempt = this->leaf.out(path, inputMetadata, obj, options.doPop);
+        if (!attempt.has_value()) {
+            retargetNestedIfNeeded();
+            notifyAfterSuccess();
+            return true;
+        }
+        if (finishFailedExecution(*attempt)) {
+            result = std::move(attempt);
+            return true;
+        }
+        sp_log(std::string("out(retry) still failing, error=") + attempt->message.value_or("no-message")
+                   + " code=" + std::to_string(static_cast<int>(attempt->code)),
+               "PathSpace");
+        return false;
+    });
+    return exit ? exit : result;
+}
+
+template <typename Attempt>
+auto PathSpace::blockUntil(std::chrono::system_clock::time_point deadline,
+                           std::string_view                      waitKey,
+                           std::string_view                      subject,
+                           Attempt&&                             attempt) const -> std::optional<Error> {
     // Register as a waiter *before* each attempt. A WaitMap guard captures the notification
     // version when it is created, so a notify that lands between the attempt and the wait makes
     // the wait return immediately instead of being lost. The wait therefore blocks until a
-    // notification or the deadline; the periodic re-check below is only a safety net for writers
-    // that mutate the space without notifying.
+    // notification or the deadline; the periodic re-check is only a safety net for writers that
+    // mutate the space without notifying.
     while (true) {
-        if (contextPtr && contextPtr->isShuttingDown()) {
-            return Error{Error::Code::Timeout, "Shutting down while waiting for data at path: " + path.toString()};
+        // The binding can change while blocked (re-home), so look it up for every attempt.
+        auto ctx = this->getContext();
+        auto pfx = this->getPrefix();
+        if (!ctx) {
+            return Error{Error::Code::Timeout, "No context to wait on for " + std::string(subject)};
+        }
+        if (ctx->isShuttingDown()) {
+            return Error{Error::Code::Timeout, "Shutting down while waiting for " + std::string(subject)};
         }
         if (this->clearingInProgress.load(std::memory_order_acquire)) {
             return Error{Error::Code::Timeout, "PathSpace clearing in progress"};
         }
         auto const now = std::chrono::system_clock::now();
         if (now >= deadline) {
-            return Error{Error::Code::Timeout, "Operation timed out waiting for data at path: " + path.toString()};
+            return Error{Error::Code::Timeout, "Operation timed out waiting for " + std::string(subject)};
         }
 
-        // The binding can change while blocked (re-home), so look it up for every attempt.
-        contextPtr = this->getContext();
-        prefixCopy = this->getPrefix();
-        if (!contextPtr) {
-            return Error{Error::Code::Timeout, "No context to wait on for path: " + path.toString()};
-        }
-        auto waitGuard = contextPtr->wait(prefixCopy.empty() ? path.toString() : prefixCopy + path.toString());
-        auto attempt   = this->leaf.out(path, inputMetadata, obj, options.doPop);
-        if (!attempt.has_value()) {
-            retargetNestedIfNeeded();
-            notifyAfterSuccess();
+        auto guard = ctx->wait(pfx.empty() ? std::string(waitKey) : pfx + std::string(waitKey));
+        if (attempt(ctx, pfx)) {
             return std::nullopt;
         }
-        if (finishFailedExecution(*attempt)) {
-            return attempt;
-        }
-        sp_log(std::string("out(retry) still failing, error=") + attempt->message.value_or("no-message")
-                   + " code=" + std::to_string(static_cast<int>(attempt->code)),
-               "PathSpace");
-
-        auto const wakeBy = std::min(deadline, now + waitSafetyRecheckInterval());
-        waitGuard.wait_until(wakeBy);
+        guard.wait_until(std::min(deadline, now + waitSafetyRecheckInterval()));
     }
 }
 
@@ -777,9 +830,7 @@ auto PathSpace::spanPackMut(std::span<const std::string> paths,
                             InputMetadata const& metadata,
                             Out const& options,
                             SpanPackMutCallback const& fn) const -> Expected<void> {
-    auto ctx = this->getContext();
-    auto pfx = this->getPrefix();
-    if (!options.doBlock || !ctx) {
+    if (!options.doBlock || !this->getContext()) {
         return this->leaf.spanPackMut(paths, metadata, options, fn);
     }
 
@@ -787,46 +838,22 @@ auto PathSpace::spanPackMut(std::span<const std::string> paths,
     Out nonBlockingOptions = options;
     nonBlockingOptions.doBlock = false;
 
-    std::size_t waitIndex = 0;
-    while (true) {
-        // Same exit conditions as the blocking out(): shutdown and clear() end the wait early.
-        if (ctx->isShuttingDown()) {
-            return std::unexpected(Error{Error::Code::Timeout, "Shutting down while waiting for span pack take"});
-        }
-        if (this->clearingInProgress.load(std::memory_order_acquire)) {
-            return std::unexpected(Error{Error::Code::Timeout, "PathSpace clearing in progress"});
-        }
-
-        // Register before the attempt so a notify between the attempt and the wait is not lost.
-        auto pathToWait = paths[waitIndex % paths.size()];
-        ++waitIndex;
-        if (!pfx.empty()) {
-            pathToWait = pfx + pathToWait;
-        }
-        auto guard = ctx->wait(pathToWait);
-
+    // One waiter covers every lane: waiting on a single lane would miss a write to another lane
+    // the pack is still missing.
+    auto const waitKey = packWaitKey(paths);
+    Expected<void> result{};
+    auto exit = this->blockUntil(deadline, waitKey, "span pack take at " + waitKey, [&](auto const&, auto const&) {
         auto res = this->leaf.spanPackMut(paths, metadata, nonBlockingOptions, fn);
-        if (res) {
-            return res;
+        if (!res && (res.error().code == Error::Code::NoObjectFound || res.error().code == Error::Code::NoSuchPath)) {
+            return false;
         }
-        auto err = res.error();
-        if (err.code != Error::Code::NoObjectFound && err.code != Error::Code::NoSuchPath) {
-            return std::unexpected(err);
-        }
-
-        auto const now = std::chrono::system_clock::now();
-        if (now >= deadline) {
-            return std::unexpected(Error{Error::Code::Timeout, "Span pack take timed out"});
-        }
-
-        guard.wait_until(std::min(deadline, now + waitSafetyRecheckInterval()));
-
-        // The binding can change while blocked (re-home), so look it up again before the next attempt.
-        if (auto rebound = this->getContext()) {
-            ctx = std::move(rebound);
-        }
-        pfx = this->getPrefix();
+        result = std::move(res);
+        return true;
+    });
+    if (exit) {
+        return std::unexpected(*exit);
     }
+    return result;
 }
 
 auto PathSpace::packInsert(std::span<const std::string> paths,
