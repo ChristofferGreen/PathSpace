@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <expected>
+#include <new>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -38,6 +39,8 @@ inline auto serialize_with_alpaca(T const& obj, SlidingBuffer& buffer) -> std::o
             buffer.append(tempBuffer.data(), tempBuffer.size());
         }
         return std::nullopt;
+    } catch (std::bad_alloc const&) {
+        throw; // allocation failure is reported by the space operation (Error::Code::OutOfMemory)
     } catch (const std::exception& e) {
         return Error{
             Error::Code::SerializationFunctionMissing,
@@ -92,6 +95,8 @@ inline auto deserialize_with_alpaca(SlidingBuffer const& buffer) -> Expected<std
         }
 
         return std::pair<T, size_t>{wrapper.obj, totalSize};
+    } catch (std::bad_alloc const&) {
+        throw; // allocation failure is reported by the space operation (Error::Code::OutOfMemory)
     } catch (const std::exception& e) {
         return std::unexpected(Error{
             Error::Code::UnserializableType,

@@ -120,6 +120,50 @@ NodeData::NodeData(NodeData&& other, std::pmr::memory_resource* resource) // NOL
       nestedSlots(std::move(other.nestedSlots), resource) {
 }
 
+auto NodeData::checkpoint() const noexcept -> Checkpoint {
+    return Checkpoint{
+        .rawSize        = this->data.rawSize(),
+        .typeCount      = this->types.size(),
+        .backElements   = this->types.empty() ? 0 : this->types.back().elements,
+        .taskCount      = this->tasks.size(),
+        .futureCount    = this->futures.size(),
+        .anyFutureCount = this->anyFutures.size(),
+        .valueSizeCount = this->valueSizes.size(),
+        .nestedCount    = this->nestedSlots.size(),
+    };
+}
+
+void NodeData::restore(Checkpoint const& saved) noexcept {
+    auto truncate = [](auto& queue, std::size_t size) {
+        if (queue.size() > size) {
+            queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(size), queue.end());
+        }
+    };
+    this->data.truncateRaw(saved.rawSize);
+    truncate(this->types, saved.typeCount);
+    if (!this->types.empty() && this->types.size() == saved.typeCount) {
+        this->types.back().elements = static_cast<decltype(this->types.back().elements)>(saved.backElements);
+    }
+    truncate(this->tasks, saved.taskCount);
+    truncate(this->futures, saved.futureCount);
+    truncate(this->anyFutures, saved.anyFutureCount);
+    truncate(this->valueSizes, saved.valueSizeCount);
+    truncate(this->nestedSlots, saved.nestedCount);
+}
+
+// Runs `mutation`, which only appends to the queues and the buffer. If it throws (an allocation
+// failed), the appended part is dropped again and the exception propagates.
+template <typename Mutation>
+auto NodeData::transactional(Mutation&& mutation) -> decltype(mutation()) {
+    auto const saved = this->checkpoint();
+    try {
+        return std::forward<Mutation>(mutation)();
+    } catch (...) {
+        this->restore(saved);
+        throw;
+    }
+}
+
 auto NodeData::makeNestedSlot() const -> std::shared_ptr<NestedSlot> {
     return std::allocate_shared<NestedSlot>(std::pmr::polymorphic_allocator<NestedSlot>{this->memoryResource()});
 }
@@ -150,6 +194,8 @@ NodeData::NodeData(InputData const& inputData) {
 auto NodeData::serialize(const InputData& inputData) -> std::optional<Error> {
     sp_log("NodeData::serialize", "Function Called");
     sp_log("Serializing data of type: " + std::string(inputData.metadata.typeInfo->name()), "NodeData");
+    // Every branch allocates before it commits: if an allocation throws, the payload is left as it
+    // was (and a nested space stays with the caller).
     if (inputData.metadata.dataCategory == DataCategory::UniquePtr) {
         auto* ptr = static_cast<std::unique_ptr<PathSpaceBase>*>(inputData.obj);
         if (!ptr) {
@@ -158,45 +204,58 @@ auto NodeData::serialize(const InputData& inputData) -> std::optional<Error> {
         if (auto err = validateNested(*ptr)) {
             return err;
         }
-        this->appendNested(std::move(*ptr));
-        pushType(inputData.metadata);
+        this->nestedSlots.reserve(this->nestedSlots.size() + 1);
+        auto slot = this->makeNestedSlot();
+        pushType(inputData.metadata); // last step that can throw
+        slot->ptr  = std::move(*ptr);
+        slot->self = slot;
+        this->nestedSlots.push_back(std::move(slot)); // capacity reserved above
         return std::nullopt;
     } else if (inputData.task) {
-        // Store task and aligned future handle
-        this->tasks.push_back(inputData.task);
-        this->futures.push_back(Future::FromShared(this->tasks.back()));
-        // Keep the type-erased futures index-aligned with the tasks: an untyped task stores an
-        // invalid handle, so popping an execution always pops exactly one entry from each queue.
-        this->anyFutures.push_back(inputData.anyFuture);
+        auto const saved = this->checkpoint();
+        try {
+            // Store task and aligned future handle
+            this->tasks.push_back(inputData.task);
+            this->futures.push_back(Future::FromShared(this->tasks.back()));
+            // Keep the type-erased futures index-aligned with the tasks: an untyped task stores an
+            // invalid handle, so popping an execution always pops exactly one entry from each queue.
+            this->anyFutures.push_back(inputData.anyFuture);
+            auto execMeta         = inputData.metadata;
+            execMeta.dataCategory = DataCategory::Execution;
+            pushType(execMeta);
 
-        bool const isImmediateExecution = (*this->tasks.rbegin())->category() == ExecutionCategory::Immediate;
-        if (isImmediateExecution) {
-            sp_log("Immediate execution requested; attempting submission", "NodeData");
-            // Require an injected executor for immediate execution
-            if (inputData.executor) {
+            bool const isImmediateExecution = this->tasks.back()->category() == ExecutionCategory::Immediate;
+            if (isImmediateExecution) {
+                sp_log("Immediate execution requested; attempting submission", "NodeData");
+                // Require an injected executor for immediate execution
+                if (!inputData.executor) {
+                    sp_log("Immediate submission failed: no executor provided in InputData", "NodeData");
+                    this->restore(saved);
+                    return Error{Error::Code::UnknownError, "No executor available for immediate task submission"};
+                }
                 if (auto const ret = inputData.executor->submit(this->tasks.back())) {
                     sp_log("Immediate submission refused by executor", "NodeData");
+                    this->restore(saved);
                     return ret;
                 }
                 sp_log("Immediate submission accepted by executor", "NodeData");
-            } else {
-                sp_log("Immediate submission failed: no executor provided in InputData", "NodeData");
-                return Error{Error::Code::UnknownError, "No executor available for immediate task submission"};
             }
+        } catch (...) {
+            this->restore(saved);
+            throw;
         }
-        auto execMeta            = inputData.metadata;
-        execMeta.dataCategory    = DataCategory::Execution;
-        pushType(execMeta);
         return std::nullopt;
     } else {
         if (!inputData.metadata.serialize)
             return Error{Error::Code::SerializationFunctionMissing, "Serialization function is missing."};
-        size_t oldSize = data.size();
-        inputData.metadata.serialize(inputData.obj, data);
-        auto appended = data.size() - oldSize;
-        valueSizes.push_back(appended);
-        sp_log("Buffer size before: " + std::to_string(oldSize) + ", after: " + std::to_string(data.size()), "NodeData");
-        pushType(inputData.metadata);
+        this->transactional([&] {
+            size_t oldSize = data.size();
+            inputData.metadata.serialize(inputData.obj, data);
+            auto appended = data.size() - oldSize;
+            valueSizes.push_back(appended);
+            sp_log("Buffer size before: " + std::to_string(oldSize) + ", after: " + std::to_string(data.size()), "NodeData");
+            pushType(inputData.metadata);
+        });
         return std::nullopt;
     }
 }
@@ -639,22 +698,24 @@ auto NodeData::append(NodeData const& other) -> std::optional<Error> {
         return Error{Error::Code::MalformedInput, "Invalid serialized buffer"};
     }
     auto payload = sourceRaw.subspan(frontOffset);
-    if (!payload.empty()) {
-        data.append(payload.data(), payload.size());
-    }
-
-    for (auto const& type : other.types) {
-        if (!types.empty() && types.back().typeInfo == type.typeInfo
-            && types.back().category == type.category) {
-            types.back().elements += type.elements;
-        } else {
-            types.push_back(type);
+    this->transactional([&] {
+        if (!payload.empty()) {
+            data.append(payload.data(), payload.size());
         }
-    }
 
-    if (!other.valueSizes.empty()) {
-        valueSizes.insert(valueSizes.end(), other.valueSizes.begin(), other.valueSizes.end());
-    }
+        for (auto const& type : other.types) {
+            if (!types.empty() && types.back().typeInfo == type.typeInfo
+                && types.back().category == type.category) {
+                types.back().elements += type.elements;
+            } else {
+                types.push_back(type);
+            }
+        }
+
+        if (!other.valueSizes.empty()) {
+            valueSizes.insert(valueSizes.end(), other.valueSizes.begin(), other.valueSizes.end());
+        }
+    });
 
     return std::nullopt;
 }

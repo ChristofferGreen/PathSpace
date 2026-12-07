@@ -24,7 +24,10 @@ struct Error {
         NotFound,
         NotSupported,
         CapacityExceeded,
-        ExecutionFailed
+        ExecutionFailed,
+        // The space's memory resource (or the global heap) could not satisfy an allocation; the
+        // operation had no effect. See "Allocation failure" in docs/AI_Allocators.md.
+        OutOfMemory
     };
 
     Error(Code c, std::string m)
@@ -73,6 +76,8 @@ using Expected = std::expected<T, Error>;
         return "capacity_exceeded";
     case Error::Code::ExecutionFailed:
         return "execution_failed";
+    case Error::Code::OutOfMemory:
+        return "out_of_memory";
     }
     return "unknown_error";
 }

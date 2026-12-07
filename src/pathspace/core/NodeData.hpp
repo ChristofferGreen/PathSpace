@@ -115,6 +115,23 @@ private:
         mutable std::condition_variable cv;
     };
 
+    // Queue sizes before a mutation, so a mutation that fails part-way (an allocation throwing)
+    // can be undone and leave the payload as it was. restore() never allocates.
+    struct Checkpoint {
+        std::size_t rawSize        = 0;
+        std::size_t typeCount      = 0;
+        std::size_t backElements   = 0;
+        std::size_t taskCount      = 0;
+        std::size_t futureCount    = 0;
+        std::size_t anyFutureCount = 0;
+        std::size_t valueSizeCount = 0;
+        std::size_t nestedCount    = 0;
+    };
+    [[nodiscard]] auto checkpoint() const noexcept -> Checkpoint;
+    void               restore(Checkpoint const& saved) noexcept;
+    template <typename Mutation>
+    auto               transactional(Mutation&& mutation) -> decltype(mutation());
+
     // A slot (and its shared_ptr control block) on the payload's resource.
     [[nodiscard]] auto makeNestedSlot() const -> std::shared_ptr<NestedSlot>;
 

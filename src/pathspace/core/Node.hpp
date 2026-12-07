@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,32 @@ private:
     }
 };
 
+// phmap's node-map policy plus one way to construct an entry: adopting a map node that was
+// allocated and built beforehand. phmap reserves a table slot before it constructs the entry and
+// does not undo that if construction throws, so Node::getOrCreateChild does every allocation
+// first and then hands the finished entry over with Adopt, which cannot fail.
+template <class Key, class Value>
+struct ChildMapPolicy : phmap::priv::NodeHashMapPolicy<Key, Value> {
+    using Base      = phmap::priv::NodeHashMapPolicy<Key, Value>;
+    using slot_type = typename Base::slot_type;
+    using Entry     = std::pair<const Key, Value>;
+
+    struct Adopt {
+        Entry* entry;
+    };
+
+    template <class Alloc, class... Args>
+        requires(!(sizeof...(Args) == 1 && (std::is_same_v<std::remove_cvref_t<Args>, Adopt> && ...)))
+    static void construct(Alloc* alloc, slot_type* slot, Args&&... args) {
+        Base::construct(alloc, slot, std::forward<Args>(args)...);
+    }
+
+    template <class Alloc>
+    static void construct(Alloc* /*alloc*/, slot_type* slot, Adopt adopt) noexcept {
+        *slot = adopt.entry;
+    }
+};
+
 struct Node final {
     // log2 of the shard count of parallel_node_hash_map: 4 means 16 submaps. Every Node embeds all of
     // its submaps (about 112 bytes each), so this exponent sets sizeof(Node): 12 meant 4096 submaps
@@ -72,14 +99,14 @@ struct Node final {
         void operator()(Node* child) const noexcept;
     };
     using ChildPtr    = std::unique_ptr<Node, ChildDelete>;
-    using ChildrenMap = phmap::parallel_node_hash_map<
-        std::pmr::string,
-        ChildPtr,
+    using ChildrenMap = phmap::priv::parallel_hash_map<
+        DefaultSubmaps,
+        phmap::priv::raw_hash_set,
+        std::mutex,
+        ChildMapPolicy<std::pmr::string, ChildPtr>,
         TransparentStringHash,
         std::equal_to<>,
-        std::pmr::polymorphic_allocator<std::pair<const std::pmr::string, ChildPtr>>,
-        DefaultSubmaps,
-        std::mutex>;
+        std::pmr::polymorphic_allocator<std::pair<const std::pmr::string, ChildPtr>>>;
 
     // Sub-tree structure
     ChildrenMap children;
@@ -121,21 +148,58 @@ struct Node final {
     bool hasData() const noexcept { return static_cast<bool>(data) || static_cast<bool>(podPayload); }
     bool isLeaf() const noexcept { return !hasChildren(); }
 
-    // Create or fetch a child node for the given name
+    // Create or fetch a child node for the given name.
     // The child is resolved while the shard lock is held. An iterator returned by try_emplace
     // refers to a slot of the shard's table, which a concurrent insert into the same shard may
     // reallocate once the lock is released; the Node itself is stable (node map).
+    // Exception safety: the map entry, its key and the child Node are allocated before the map is
+    // touched. If an allocation fails (the resource throws), the exception propagates and the map
+    // is unchanged.
     Node& getOrCreateChild(std::string_view name) {
+        if (Node* existing = this->getChild(name)) {
+            return *existing;
+        }
+        return this->createChild(name);
+    }
+
+    // Like getOrCreateChild, for callers that just saw `name` missing: skips the lookup and
+    // allocates the new entry up front (a child created concurrently in between is returned and
+    // the spare entry freed).
+    Node& createChild(std::string_view name) {
+        using Entry          = ChildrenMap::value_type;
         auto* const resource = this->memoryResource();
-        Node*       result   = nullptr;
-        children.lazy_emplace_l(
-            name,
-            [&](auto& entry) { result = entry.second.get(); },
-            [&](auto const& construct) {
-                ChildPtr child{makeOnResource<Node>(resource, resource).release()};
-                result     = child.get();
-                construct(std::piecewise_construct, std::forward_as_tuple(name), std::forward_as_tuple(std::move(child)));
-            });
+        std::pmr::polymorphic_allocator<Entry> entryAllocator{resource};
+        Entry*                                 entry = entryAllocator.allocate(1);
+        try {
+            ChildPtr child{makeOnResource<Node>(resource, resource).release()};
+            entryAllocator.construct(entry, std::piecewise_construct, std::forward_as_tuple(name), std::forward_as_tuple(std::move(child)));
+        } catch (...) {
+            entryAllocator.deallocate(entry, 1);
+            throw;
+        }
+        auto discardEntry = [&]() noexcept {
+            std::destroy_at(entry);
+            entryAllocator.deallocate(entry, 1);
+        };
+
+        Node* result  = nullptr;
+        bool  adopted = false;
+        try {
+            children.lazy_emplace_l(
+                name,
+                [&](auto& existing) { result = existing.second.get(); }, // created concurrently
+                [&](auto const& construct) {
+                    construct(ChildMapPolicy<std::pmr::string, ChildPtr>::Adopt{entry});
+                    adopted = true;
+                    result  = entry->second.get();
+                });
+        } catch (...) { // growing the table failed before a slot was prepared
+            discardEntry();
+            throw;
+        }
+        if (!adopted) {
+            discardEntry();
+        }
         return *result;
     }
 

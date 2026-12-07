@@ -83,6 +83,9 @@ struct SlidingBuffer {
     auto append(std::span<uint8_t const> bytes) -> void;
     auto append(uint8_t const* bytes, size_t count) -> void;
     auto advance(size_t bytes) -> void;
+    // Drops raw bytes past `rawSizeIn` (a rawSize() taken earlier); used to undo an append whose
+    // follow-up bookkeeping failed. Never allocates.
+    auto truncateRaw(size_t rawSizeIn) noexcept -> void;
     // Replace the raw storage with a copy of `data` (kept in this buffer's resource).
     auto assignRaw(std::span<uint8_t const> data, size_t frontOffsetIn) -> void;
 

@@ -413,7 +413,7 @@ Tree and payload storage allocate from a `std::pmr::memory_resource`. User-facin
 - **Copy semantics**: `SlidingBuffer` follows `std::pmr::vector`: copy construction uses the default resource, move construction keeps the source's, and the allocator-extended constructors choose explicitly. `NodeData` has allocator-extended copy/move constructors used by `Leaf` and the copy path so payloads end up in the destination node's resource.
 - **Lifetime**: the resource must outlive the space and everything allocated from it (copies, clones, payload handed out as spans). A resource replaced in a context only affects storage allocated afterwards; old storage is freed through the resource it came from, so the old resource must stay alive as long as that storage does.
 - **Thread safety**: operations run concurrently and allocate under their own locks, so the resource must be thread-safe. `std::pmr::monotonic_buffer_resource` and `std::pmr::unsynchronized_pool_resource` are not; wrap them in `SP::LockedMemoryResource` (`core/LockedMemoryResource.hpp`) or use `std::pmr::synchronized_pool_resource`. A monotonic arena also never returns memory before it is released, so long-lived spaces with many removals grow.
-- **Failure**: allocation failure (`std::bad_alloc`, or a resource that throws when exhausted) propagates as an exception from the operation that allocated; PathSpace does not translate it to `Error`. Use arenas sized with a growing upstream.
+- **Failure**: `std::bad_alloc` (from the resource or the global heap) inside `insert`, `read`, `take` and pack inserts is caught in `PathSpace::in`/`out`/`packInsert*` and reported as `Error::Code::OutOfMemory`; the steps that allocate are ordered or rolled back so the space keeps its previous state (no partial entries, reservations rolled back, guards release locks and waiters). Other exceptions propagate. Details and the list of paths that still throw: "Allocation failure" in `docs/AI_Allocators.md`.
 
 ## Unit Testing
 Unit testing is by using the C++ doctest library.
@@ -447,6 +447,7 @@ Every failure reaches the caller as an `Error` (`src/pathspace/core/Error.hpp`) 
 - `NotSupported`: for example spans on non-POD nodes, or reading a nested PathSpace instead of taking it.
 - `UnknownError`: an execution is not finished yet ("Task is not completed"), or the task expired before its result was copied.
 - `ExecutionFailed`: the front execution's callable threw. Returned immediately even by blocking calls; `take` removes the failed entry, `read` leaves it (see "Task exceptions").
+- `OutOfMemory`: an allocation failed (`std::bad_alloc` from the space's resource or the global heap). The operation had no effect; blocking calls return it at once. See "Allocator integration".
 - `Timeout`: a blocking call ran out of time. It is also used for "Shutting down while waiting for data" and "PathSpace clearing in progress", so check the message when the distinction matters.
 Non-blocking calls return the first error; blocking calls retry on every notification and return `Timeout` at the deadline, discarding the last underlying error. The exception is `ExecutionFailed`, which a blocking call returns at once. Tests: `tests/unit/pathspace/test_PathSpaceRead.cpp`, `tests/unit/core/test_NodeDataDeserializeEdges.cpp`.
 

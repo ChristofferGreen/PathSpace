@@ -50,7 +50,26 @@ A counting resource in front of a space sees every allocation above; `tests/heap
 2. **Thread safety.** Insert/read/take run concurrently and allocate from several threads at once. The resource must be thread-safe. `std::pmr::monotonic_buffer_resource` and `std::pmr::unsynchronized_pool_resource` are not: wrap them in `SP::LockedMemoryResource` (serializes with one mutex) or use `std::pmr::synchronized_pool_resource`. Skip the wrapper only for a space that one thread uses from construction to destruction.
 3. **Not null.** The constructor takes a reference and the context rejects null.
 4. **Fixed at construction.** A space's tree keeps the resource it was built with. Changing a context's resource later only affects spaces constructed afterwards. A space mounted as a nested space (`insert("/mount", std::make_unique<PathSpace>(res))`) keeps its own resource; give nested spaces the same resource explicitly when you want one arena for the whole tree.
-5. **Failure.** If the resource throws (`std::bad_alloc`, an exhausted `null_memory_resource` upstream) the exception propagates out of the operation that allocated. Back arenas with a growing upstream unless the size is known.
+5. **Failure.** An allocation failure (`std::bad_alloc`, e.g. from an exhausted arena over `std::pmr::null_memory_resource()`) inside an insert, read or take is reported as `Error::Code::OutOfMemory` and leaves the space consistent; see "Allocation failure" below. Any other exception a resource throws propagates unchanged. Back arenas with a growing upstream unless the size is known.
+
+## Allocation failure
+Where `std::bad_alloc` becomes an error:
+
+| Entry point | Result | What happened to the space |
+|---|---|---|
+| `insert` (single value, execution, nested space) | `InsertReturn::errors` holds `OutOfMemory` | Nothing of this value was stored. A nested space that could not be mounted stays with the caller (the `unique_ptr` passed in is not consumed). Intermediate nodes created before the failing step may remain, empty, as after other failed inserts. |
+| `insert<"/a", "/b", ...>` (pack) and span pack inserts | `OutOfMemory` in `errors` | Nothing published; the lane reservations made so far are rolled back, so the lanes stay usable. |
+| `read`, `take` (blocking or not) | `std::unexpected(Error{OutOfMemory})` | Unchanged. Reads allocate only when they move a POD lane to generic storage, forward into a nested space or register a waiter. |
+
+How each step stays consistent:
+- New child nodes: the map entry, its key and the `Node` are allocated before the children map is touched (`Node::getOrCreateChild`, using an adopting constructor in the map policy), because phmap reserves a table slot before it constructs an entry and does not undo that.
+- Generic payloads: `NodeData::serialize` and `append` record the queue sizes first and cut the queues and the byte buffer back if a step throws. A nested space is moved out of the caller's pointer only after its slot and type entry exist; an execution is submitted only after all its queue entries exist.
+- POD lanes: buffer growth happens before a slot is claimed. Moving a lane to generic storage allocates its staging buffer, the new `NodeData` and a spare lane with room for every value before it takes the values out; if serialization then fails the values go into the spare lane, in order.
+- Locks, in-flight counts and wait registrations are scope guards, so an exception leaves none behind. Values stored before the failure in the same call (none for single inserts) are notified as usual.
+
+Not translated: allocation failures in the caller-side templates before the space is entered (building the `InputData`, creating a `Task` for a callable), in `clone()`, copies, `visit()`, the history layer and the JSON exporter. They propagate as `std::bad_alloc`. Under a real global out-of-memory condition, reporting the error itself may need the global heap (the `errors` vector); if that fails too, `std::bad_alloc` propagates. Only `std::bad_alloc` (including `std::bad_array_new_length`) is caught; other exceptions from a resource, which indicate a bug in it, propagate.
+
+Tests: `tests/unit/pathspace/test_PathSpaceAllocationFailure.cpp` sweeps the failure over every allocation of each kind of insert (`tests/unit/FailingMemoryResource.hpp` fails on demand) and checks the space afterwards and that every allocation was returned.
 
 ## Choosing a resource
 | Resource | Fits | Watch out for |

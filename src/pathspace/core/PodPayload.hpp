@@ -71,6 +71,9 @@ struct PodPayloadBase {
     }
     virtual std::optional<Error>  popCount(std::size_t count) = 0;
     virtual bool                  freezeForUpgrade()             = 0;
+    // Undo freezeForUpgrade() when the upgrade could not go ahead (it failed to allocate before
+    // taking any element), so the lane accepts pushes again.
+    virtual void                  thawAfterFailedUpgrade() noexcept {}
     struct Reservation {
         void*        ptr   = nullptr;
         std::size_t  index = 0;
@@ -411,6 +414,7 @@ public:
     InputMetadata const& podMetadata() const noexcept override { return StaticMetadata(); }
 
     bool freezeForUpgrade() override { return freezeForUpgradeImpl(); }
+    void thawAfterFailedUpgrade() noexcept override { frozen_.store(false, std::memory_order_release); }
 
     std::optional<Reservation> reserveOne() override {
         if (frozen_.load(std::memory_order_acquire)) {

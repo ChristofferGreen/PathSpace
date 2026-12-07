@@ -181,6 +181,8 @@ protected:
     Leaf        leaf;
 
 private:
+    // out() without the translation of std::bad_alloc into Error::Code::OutOfMemory.
+    auto outUnguarded(Iterator const& path, InputMetadata const& inputMetadata, Out const& options, void* obj) -> std::optional<Error>;
     // Fresh context owned by this space, carrying this space's memory resource.
     auto makeOwnContext(Executor* exec) const -> std::shared_ptr<PathSpaceContext>;
     void copyFrom(PathSpace const& other, CopyStats* stats);

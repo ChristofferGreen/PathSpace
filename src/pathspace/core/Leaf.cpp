@@ -351,20 +351,48 @@ static auto upgradePodLaneForGenericReader(Node& node, InputMetadata const& inpu
     return std::nullopt;
 }
 
+// Moves the values of a node's POD lane into generic storage (NodeData), keeping their order.
+// Allocation failure: everything that can fail before the values leave the lane is allocated first
+// (staging buffer, NodeData, a spare lane with room for every value). If serializing the values
+// then fails, they go into the spare lane, which replaces the drained one, and the exception
+// propagates: the node keeps all its values either way.
 auto migratePodToNodeData(Node& node, InsertReturn& ret) -> bool {
     std::unique_lock<std::mutex> lg(node.payloadMutex);
     if (!node.podPayload) {
         return true;
     }
     auto payload = node.podPayload; // payloadMutex is already held
-    payload->freezeForUpgrade();
+    bool const  froze     = payload->freezeForUpgrade();
     auto const& meta      = payload->podMetadata();
-    auto        elemBytes = payload->elementSize();
-    std::pmr::vector<std::byte> buffer(elemBytes, node.memoryResource());
+    auto const  elemBytes = payload->elementSize();
+    auto* const resource  = node.memoryResource();
 
-    auto data = node.makeData();
-    for (;;) {
-        auto err = payload->takeTo(buffer.data());
+    // Frozen: no pushes, so the lane can only shrink (concurrent POD takes) from here on.
+    std::size_t const               count = payload->size();
+    std::pmr::vector<std::byte>     staged(resource);
+    ResourcePtr<NodeData>           data;
+    std::shared_ptr<PodPayloadBase> spare;
+    try {
+        staged.resize(count * elemBytes);
+        data = node.makeData();
+        if (meta.createPodPayload != nullptr) {
+            spare = meta.createPodPayload(resource);
+            if (count > 0) {
+                if (auto room = spare->reserveSpan(count)) { // grows the buffer; nothing is published
+                    spare->rollbackSpan(room->index, room->count);
+                }
+            }
+        }
+    } catch (...) {
+        if (froze) {
+            payload->thawAfterFailedUpgrade();
+        }
+        throw;
+    }
+
+    std::size_t taken = 0;
+    while (taken < count) {
+        auto err = payload->takeTo(staged.data() + taken * elemBytes);
         if (err) {
             if (err->code == Error::Code::NoObjectFound) {
                 break;
@@ -373,22 +401,40 @@ auto migratePodToNodeData(Node& node, InsertReturn& ret) -> bool {
             ret.errors.emplace_back(*err);
             return false;
         }
-        InputData copy{buffer.data(), meta};
-        if (auto ser = data->serialize(copy)) {
-            lg.unlock();
-            ret.errors.emplace_back(*ser);
-            return false;
-        }
+        ++taken;
     }
 
-    if (!node.data) {
-        node.data = std::move(data);
-    } else {
-        if (auto err = node.data->append(*data)) {
+    // Puts the taken values back into the node as a POD lane; never allocates.
+    auto keepInSpareLane = [&]() noexcept {
+        if (!spare) {
+            return;
+        }
+        for (std::size_t i = 0; i < taken; ++i) {
+            (void)spare->pushValue(staged.data() + i * elemBytes);
+        }
+        node.podPayload = spare;
+    };
+    try {
+        for (std::size_t i = 0; i < taken; ++i) {
+            InputData copy{staged.data() + i * elemBytes, meta};
+            if (auto ser = data->serialize(copy)) {
+                keepInSpareLane();
+                lg.unlock();
+                ret.errors.emplace_back(*ser);
+                return false;
+            }
+        }
+        if (!node.data) {
+            node.data = std::move(data);
+        } else if (auto err = node.data->append(*data)) {
+            keepInSpareLane();
             lg.unlock();
             ret.errors.emplace_back(*err);
             return false;
         }
+    } catch (...) {
+        keepInSpareLane();
+        throw;
     }
     node.podPayload.reset();
     lg.unlock();
@@ -702,7 +748,7 @@ auto Leaf::inAtNode(Node& node,
             inAtNode(*existing, nextIterRaw, inputData, ret, nextResolved);
         }
     } else {
-        Node& created      = node.getOrCreateChild(baseNameView);
+        Node& created      = node.createChild(baseNameView);
         auto  nextResolved = buildResolvedPath(resolvedPath, baseNameView);
         inAtNode(created, nextIterRaw, inputData, ret, nextResolved);
         if (!ret.errors.empty() && !created.hasData() && !created.hasChildren()) {
@@ -1442,35 +1488,42 @@ auto Leaf::packInsert(std::span<const std::string> paths,
     std::vector<std::size_t> packStarts;
     packStarts.reserve(paths.size());
 
-    // First pass: ensure payloads and reserve slots.
-    for (std::size_t i = 0; i < nodes.size(); ++i) {
-        InputData inputData{values[i], inputMetadata};
-        auto payload = ensurePodPayload(*nodes[i], inputData);
-        if (!payload) {
-            ret.errors.emplace_back(Error::Code::InvalidType, "POD fast path unavailable for pack insert");
-            // Roll back earlier reservations if any
-            for (std::size_t j = 0; j < reservations.size(); ++j) {
-                payloads[j]->rollbackOne(reservations[j].index);
+    // First pass: ensure payloads and reserve slots. Creating a lane or growing its buffer can throw
+    // (allocation failure); unpublished reservations would block their lanes for good, so they are
+    // rolled back before the exception leaves.
+    auto rollbackReservations = [&] {
+        for (std::size_t j = 0; j < reservations.size(); ++j) {
+            payloads[j]->rollbackOne(reservations[j].index);
+        }
+    };
+    try {
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            InputData inputData{values[i], inputMetadata};
+            auto payload = ensurePodPayload(*nodes[i], inputData);
+            if (!payload) {
+                rollbackReservations();
+                ret.errors.emplace_back(Error::Code::InvalidType, "POD fast path unavailable for pack insert");
+                return ret;
             }
-            return ret;
-        }
-        auto startIndex = payload->publishedTail();
+            auto startIndex = payload->publishedTail();
 
-        auto reservation = payload->reserveOne();
-        if (!reservation) {
-            ret.errors.emplace_back(Error::Code::NotSupported, "Pack insert reservation failed");
-            for (std::size_t j = 0; j < reservations.size(); ++j) {
-                payloads[j]->rollbackOne(reservations[j].index);
+            auto reservation = payload->reserveOne();
+            if (!reservation) {
+                rollbackReservations();
+                ret.errors.emplace_back(Error::Code::NotSupported, "Pack insert reservation failed");
+                return ret;
             }
-            return ret;
-        }
-        payloads.push_back(std::move(payload));
-        reservations.push_back(*reservation);
-        packStarts.push_back(startIndex);
+            payloads.push_back(std::move(payload));
+            reservations.push_back(*reservation);
+            packStarts.push_back(startIndex);
 
-        if (auto hook = testing::GetPackInsertReservationHook()) {
-            hook();
+            if (auto hook = testing::GetPackInsertReservationHook()) {
+                hook();
+            }
         }
+    } catch (...) {
+        rollbackReservations();
+        throw;
     }
 
     // Stamp pack markers only after all reservations succeed.
@@ -1569,7 +1622,15 @@ auto Leaf::packInsertSpans(std::span<const std::string> paths,
     std::size_t const spanCount = expectedCount.value_or(0);
 
     for (std::size_t i = 0; i < payloads.size(); ++i) {
-        auto reservation = payloads[i]->reserveSpan(spanCount);
+        std::optional<PodPayloadBase::ReservationSpan> reservation;
+        try {
+            reservation = payloads[i]->reserveSpan(spanCount);
+        } catch (...) { // allocation failure: unpublished reservations would block their lanes
+            for (std::size_t j = 0; j < reservations.size(); ++j) {
+                payloads[j]->rollbackSpan(reservations[j].index, reservations[j].count);
+            }
+            throw;
+        }
         if (!reservation) {
             ret.errors.emplace_back(Error::Code::NotSupported, "Span pack insert reservation failed");
             for (std::size_t j = 0; j < reservations.size(); ++j) {

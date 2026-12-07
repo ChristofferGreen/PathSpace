@@ -102,6 +102,13 @@ auto SlidingBuffer::append(uint8_t const* bytes, size_t count) -> void {
     this->append(std::span<uint8_t const>(bytes, count));
 }
 
+auto SlidingBuffer::truncateRaw(size_t rawSizeIn) noexcept -> void {
+    if (rawSizeIn < this->storage.size()) {
+        this->storage.erase(this->storage.begin() + static_cast<std::ptrdiff_t>(rawSizeIn), this->storage.end());
+    }
+    this->frontOffset = std::min(this->frontOffset, this->storage.size());
+}
+
 auto SlidingBuffer::advance(size_t bytes) -> void {
     sp_log("Buffer advance - current front: " + std::to_string(frontOffset) + ", advancing: " + std::to_string(bytes), "SlidingBuffer");
     if (bytes > this->size()) {

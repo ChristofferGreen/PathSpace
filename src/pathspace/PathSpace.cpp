@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <optional>
 #include <mutex>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -252,6 +253,12 @@ auto packWaitKey(std::span<const std::string> paths) -> std::string {
 // Spaces on which the current thread has an in()/out() call in flight (innermost last). An insert
 // issued from inside such a call (for example from a span callback) is already protected by the
 // outer call's registration and must not wait for a clear() that is itself waiting for that call.
+// Error reported when an allocation fails inside an operation. The message fits the small-string
+// buffer, so building it does not allocate.
+auto outOfMemoryError() -> Error {
+    return Error{Error::Code::OutOfMemory, "allocation failed"};
+}
+
 auto inFlightSpaces() -> std::vector<PathSpace const*>& {
     thread_local std::vector<PathSpace const*> stack;
     return stack;
@@ -570,7 +577,14 @@ auto PathSpace::in(Iterator const& path, InputData const& data) -> InsertReturn 
             hook();
         }
 
-        this->leaf.in(path, data, ret);
+        // An allocation that fails (the space's resource or the global heap) leaves the tree as it
+        // was before the failing step; values already inserted by this call stay and are notified
+        // below.
+        try {
+            this->leaf.in(path, data, ret);
+        } catch (std::bad_alloc const&) {
+            ret.errors.emplace_back(outOfMemoryError());
+        }
 
         if (ret.nbrSpacesInserted > 0 && ctx) {
             for (auto const& req : ret.retargets) {
@@ -620,6 +634,16 @@ auto PathSpace::in(Iterator const& path, InputData const& data) -> InsertReturn 
 }
 
 auto PathSpace::out(Iterator const& path, InputMetadata const& inputMetadata, Out const& options, void* obj) -> std::optional<Error> {
+    // Reads allocate when they move a POD lane to generic storage, build forwarded paths or
+    // register a waiter; a failure leaves the node as it was and ends the call.
+    try {
+        return this->outUnguarded(path, inputMetadata, options, obj);
+    } catch (std::bad_alloc const&) {
+        return outOfMemoryError();
+    }
+}
+
+auto PathSpace::outUnguarded(Iterator const& path, InputMetadata const& inputMetadata, Out const& options, void* obj) -> std::optional<Error> {
     sp_log("PathSpace::outBlock", "Function Called");
 
     struct ActiveOutGuard {
@@ -861,7 +885,12 @@ auto PathSpace::packInsert(std::span<const std::string> paths,
                            std::span<void const* const> values) -> InsertReturn {
     auto ctx = this->getContext();
     auto pfx = this->getPrefix();
-    auto ret = this->leaf.packInsert(paths, metadata, values);
+    InsertReturn ret;
+    try {
+        ret = this->leaf.packInsert(paths, metadata, values);
+    } catch (std::bad_alloc const&) { // reservations were rolled back; nothing was inserted
+        ret.errors.emplace_back(outOfMemoryError());
+    }
     if (!ctx) {
         return ret;
     }
@@ -883,7 +912,12 @@ auto PathSpace::packInsertSpans(std::span<const std::string> paths,
                                 std::span<SpanInsertSpec const> specs) -> InsertReturn {
     auto ctx = this->getContext();
     auto pfx = this->getPrefix();
-    auto ret = this->leaf.packInsertSpans(paths, specs);
+    InsertReturn ret;
+    try {
+        ret = this->leaf.packInsertSpans(paths, specs);
+    } catch (std::bad_alloc const&) { // reservations were rolled back; nothing was inserted
+        ret.errors.emplace_back(outOfMemoryError());
+    }
     if (!ctx) {
         return ret;
     }
